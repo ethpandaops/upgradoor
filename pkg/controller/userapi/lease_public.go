@@ -9,7 +9,6 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/httpjson"
 	"github.com/ethpandaops/upgradoor/pkg/controller/store"
-	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
@@ -18,14 +17,14 @@ import (
 // notes, people, teams and the images of containers other than EL and CL stay
 // behind the login.
 type PublicLease struct {
-	Host       string                    `json:"host"`
-	Validators []identity.ValidatorRange `json:"validators"`
-	State      fleet.LeaseState          `json:"state"`
-	Work       string                    `json:"work"`
-	Phase      protocol.Phase            `json:"phase,omitempty"`
-	Disrupted  bool                      `json:"disrupted,omitempty"`
-	Outcome    fleet.LeaseOutcome        `json:"outcome,omitempty"`
-	Cancelled  bool                      `json:"cancelled,omitempty"`
+	Host       string                 `json:"host"`
+	Validators []PublicValidatorRange `json:"validators"`
+	State      fleet.LeaseState       `json:"state"`
+	Work       string                 `json:"work"`
+	Phase      protocol.Phase         `json:"phase,omitempty"`
+	Disrupted  bool                   `json:"disrupted,omitempty"`
+	Outcome    fleet.LeaseOutcome     `json:"outcome,omitempty"`
+	Cancelled  bool                   `json:"cancelled,omitempty"`
 
 	GrantedAt   time.Time  `json:"grantedAt"`
 	ExpiresAt   time.Time  `json:"expiresAt"`
@@ -109,7 +108,7 @@ func (s *Handler) handlePublicLease(w http.ResponseWriter, r *http.Request) {
 func newPublicLease(l *fleet.Lease, host *fleet.Host, health *fleet.NetworkHealth, now time.Time) PublicLease {
 	out := PublicLease{
 		Host:        l.Host,
-		Validators:  []identity.ValidatorRange{},
+		Validators:  []PublicValidatorRange{},
 		State:       l.State,
 		Work:        leaseWork(l),
 		Outcome:     l.Outcome,
@@ -124,8 +123,8 @@ func newPublicLease(l *fleet.Lease, host *fleet.Host, health *fleet.NetworkHealt
 		Now:         now.UTC(),
 	}
 
-	if host != nil && host.Validators != nil {
-		out.Validators = host.Validators
+	if host != nil {
+		out.Validators = publicValidators(host.Validators)
 	}
 
 	out.GrantedSlot = slotOf(health, &out.GrantedAt)

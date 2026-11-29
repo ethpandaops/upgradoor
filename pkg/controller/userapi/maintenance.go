@@ -26,16 +26,31 @@ type Maintenance struct {
 
 // MaintenanceWindow is one span during which upgradoor held a host down.
 type MaintenanceWindow struct {
-	Lease      string                    `json:"lease"`
-	Host       string                    `json:"host"`
-	Validators []identity.ValidatorRange `json:"validators"`
-	From       time.Time                 `json:"from"`
-	To         time.Time                 `json:"to"`
-	FromSlot   *uint64                   `json:"fromSlot,omitempty"`
-	ToSlot     *uint64                   `json:"toSlot,omitempty"`
-	Open       bool                      `json:"open,omitempty"`
-	Work       string                    `json:"work"`
-	Failed     bool                      `json:"failed,omitempty"`
+	Lease      string                 `json:"lease"`
+	Host       string                 `json:"host"`
+	Validators []PublicValidatorRange `json:"validators"`
+	From       time.Time              `json:"from"`
+	To         time.Time              `json:"to"`
+	FromSlot   *uint64                `json:"fromSlot,omitempty"`
+	ToSlot     *uint64                `json:"toSlot,omitempty"`
+	Open       bool                   `json:"open,omitempty"`
+	Work       string                 `json:"work"`
+	Failed     bool                   `json:"failed,omitempty"`
+}
+
+// PublicValidatorRange is a half-open range of validator indices.
+type PublicValidatorRange struct {
+	Start uint64 `json:"start"`
+	End   uint64 `json:"end"`
+}
+
+func publicValidators(ranges []identity.ValidatorRange) []PublicValidatorRange {
+	out := make([]PublicValidatorRange, 0, len(ranges))
+	for _, r := range ranges {
+		out = append(out, PublicValidatorRange{Start: r.Start, End: r.End})
+	}
+
+	return out
 }
 
 // handlePublicMaintenance serves GET /api/v1/public/maintenance?window=<seconds>.
@@ -56,7 +71,11 @@ func (s *Handler) handlePublicMaintenance(w http.ResponseWriter, r *http.Request
 		window = time.Duration(min(seconds, maxMaintenanceWindow)) * time.Second
 	}
 
-	leases, err := s.opts.Store.ListLeases(ctx, store.LeaseFilter{Limit: maxOutageLeases})
+	health := s.opts.Beacon.Health()
+	now := s.now()
+	since := now.Add(-window)
+
+	leases, err := s.opts.Store.ListLeases(ctx, store.LeaseFilter{EndsAfter: since, Limit: maxOutageLeases})
 	if err != nil {
 		httpjson.InternalError(s.log, w, r, err)
 
@@ -70,10 +89,7 @@ func (s *Handler) handlePublicMaintenance(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	health := s.opts.Beacon.Health()
-	now := s.now()
-
-	httpjson.Write(s.log, w, http.StatusOK, maintenanceWindows(leases, hosts, &health, now, now.Add(-window)))
+	httpjson.Write(s.log, w, http.StatusOK, maintenanceWindows(leases, hosts, &health, now, since))
 }
 
 func maintenanceWindows(
@@ -99,16 +115,12 @@ func maintenanceWindows(
 		mw := MaintenanceWindow{
 			Lease:      l.ID,
 			Host:       l.Host,
-			Validators: validators[l.Host],
+			Validators: publicValidators(validators[l.Host]),
 			From:       l.GrantedAt.UTC(),
 			To:         end.UTC(),
 			Open:       !l.State.Terminal(),
 			Work:       leaseWork(l),
 			Failed:     l.State == fleet.LeaseFailed,
-		}
-
-		if mw.Validators == nil {
-			mw.Validators = []identity.ValidatorRange{}
 		}
 
 		if slot, ok := health.SlotAt(mw.From); ok {

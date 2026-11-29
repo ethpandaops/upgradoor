@@ -76,6 +76,7 @@ export function HostDrawer({
   const detail = useLiveHost(name);
   const [tab, setTab] = useState<DrawerTab>(linkedDrawerTab);
   const h = detail.data;
+  const shown: DrawerTab = h?.reduced && tab === 'actions' ? 'overview' : tab;
 
   let body: ReactNode;
   if (detail.loading) body = <Loading what={name} />;
@@ -106,14 +107,14 @@ export function HostDrawer({
                   type="button"
                   role="tab"
                   id={`host-tab-${t.id}`}
-                  aria-selected={tab === t.id}
+                  aria-selected={shown === t.id}
                   aria-controls="host-tab-panel"
                   onClick={() => {
                     setTab(t.id);
                   }}
                   className={cx(
                     'flex items-center gap-1 border-b-2 px-2.5 py-1.5 text-xs/5 font-medium',
-                    tab === t.id
+                    shown === t.id
                       ? 'border-accent text-foreground'
                       : 'border-transparent text-muted hover:text-foreground'
                   )}
@@ -126,13 +127,13 @@ export function HostDrawer({
             <div
               id="host-tab-panel"
               role="tabpanel"
-              aria-labelledby={`host-tab-${tab}`}
+              aria-labelledby={`host-tab-${shown}`}
               className="flex min-h-0 grow flex-col gap-4 overflow-y-auto p-4"
             >
-              {tab === 'overview' && <OverviewPane host={h} onAction={onAction} />}
-              {tab === 'containers' && <ContainersPane host={h} onAction={onAction} />}
-              {tab === 'actions' && !h.reduced && <ActionsPane host={h} onAction={onAction} />}
-              {tab === 'history' && <HistoryPane host={h} />}
+              {shown === 'overview' && <OverviewPane host={h} onAction={onAction} />}
+              {shown === 'containers' && <ContainersPane host={h} onAction={onAction} />}
+              {shown === 'actions' && <ActionsPane host={h} onAction={onAction} />}
+              {shown === 'history' && <HistoryPane host={h} />}
             </div>
           </>
         )

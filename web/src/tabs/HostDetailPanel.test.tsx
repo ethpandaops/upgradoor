@@ -111,6 +111,25 @@ describe('HostDrawer holds', () => {
 });
 
 describe('HostDrawer without details', () => {
+  it('opens on the overview when a link names a tab the host does not show', async () => {
+    window.history.replaceState(null, '', '/?host=prysm-geth-1&view=actions');
+    try {
+      const h = await createHarness({ mode: 'open' });
+      const host = h.controller.data.hosts.get('prysm-geth-1');
+      if (!host) throw new Error('no prysm-geth-1 in the fixture');
+      h.controller.data.hosts.set('prysm-geth-1', { ...host, reduced: true });
+
+      renderWithApp(<Panel name="prysm-geth-1" />, h);
+      const drawer = await screen.findByRole('complementary', { name: 'Host prysm-geth-1' });
+      const tabs = await within(drawer).findByRole('tablist');
+
+      expect(within(tabs).getByRole('tab', { name: /Overview/ })).toHaveAttribute('aria-selected', 'true');
+      expect(within(drawer).getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'host-tab-overview');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('leaves out the sections of what the login may not read', async () => {
     const user = userEvent.setup();
     const h = await createHarness({ mode: 'open' });

@@ -471,6 +471,8 @@ func TestLeases(t *testing.T) {
 				{"host with limit", LeaseFilter{Host: "node-2", Limit: 1}, []string{"l-running"}},
 				{"unknown host", LeaseFilter{Host: "nope"}, []string{}},
 				{"host is exact", LeaseFilter{Host: "node-%"}, []string{}},
+				{"ends after", LeaseFilter{EndsAfter: at(150)},
+					[]string{"l-expired", "l-verifying", "l-running", "l-granted"}},
 			}
 
 			for _, tt := range tests {

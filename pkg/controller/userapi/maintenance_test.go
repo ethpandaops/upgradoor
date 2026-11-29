@@ -40,7 +40,7 @@ func TestMaintenanceWindows(t *testing.T) {
 	assert.Equal(t, uint64(1150), *got.Windows[0].FromSlot)
 	assert.Equal(t, uint64(1200), *got.Windows[0].ToSlot)
 	assert.False(t, got.Windows[0].Open)
-	assert.Equal(t, []identity.ValidatorRange{{Start: 64, End: 128}}, got.Windows[0].Validators)
+	assert.Equal(t, []PublicValidatorRange{{Start: 64, End: 128}}, got.Windows[0].Validators)
 
 	assert.Equal(t, "a", got.Windows[1].Host)
 	assert.Equal(t, "image", got.Windows[1].Work)
@@ -86,7 +86,7 @@ func TestPublicLease(t *testing.T) {
 	assert.Equal(t, protocol.PhaseVerifying, got.Phase)
 	assert.Equal(t, uint64(1200), *got.GrantedSlot)
 	assert.Equal(t, uint64(1210), *got.AgentDoneSlot)
-	assert.Equal(t, []identity.ValidatorRange{{Start: 0, End: 64}}, got.Validators)
+	assert.Equal(t, []PublicValidatorRange{{Start: 0, End: 64}}, got.Validators)
 	require.Len(t, got.Steps, 3)
 	assert.Equal(t, PublicLeaseStep{
 		Kind: protocol.NeedImage, ContainerKind: protocol.KindCL, Image: "sigp/lighthouse:unstable",

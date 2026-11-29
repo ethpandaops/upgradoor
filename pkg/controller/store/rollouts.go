@@ -55,6 +55,10 @@ func leasesQuery(filter LeaseFilter) (query string, args []any) {
 		cond.add(`host = ?`, filter.Host)
 	}
 
+	if !filter.EndsAfter.IsZero() {
+		cond.add(`(ended_at IS NULL OR ended_at > ?)`, millis(filter.EndsAfter))
+	}
+
 	if filter.OpenOnly {
 		// The states come from the one definition of "open":
 		// fleet.LeaseState.Terminal.

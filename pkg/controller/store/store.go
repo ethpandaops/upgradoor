@@ -294,8 +294,9 @@ type LeaseFilter struct {
 	// OpenOnly selects non-terminal leases.
 	OpenOnly bool
 	// Host selects one host's leases when non-empty.
-	Host  string
-	Limit int
+	Host      string
+	EndsAfter time.Time
+	Limit     int
 }
 
 // DirectiveFilter selects directives.
