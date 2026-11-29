@@ -26,6 +26,7 @@ type Maintenance struct {
 
 // MaintenanceWindow is one span during which upgradoor held a host down.
 type MaintenanceWindow struct {
+	Lease      string                    `json:"lease"`
 	Host       string                    `json:"host"`
 	Validators []identity.ValidatorRange `json:"validators"`
 	From       time.Time                 `json:"from"`
@@ -96,6 +97,7 @@ func maintenanceWindows(
 		}
 
 		mw := MaintenanceWindow{
+			Lease:      l.ID,
 			Host:       l.Host,
 			Validators: validators[l.Host],
 			From:       l.GrantedAt.UTC(),

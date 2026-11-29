@@ -49,3 +49,53 @@ func TestMaintenanceWindows(t *testing.T) {
 }
 
 func ptr(t time.Time) *time.Time { return &t }
+
+func TestPublicLease(t *testing.T) {
+	world, at := outageWorld()
+	done := at(1210)
+
+	host := &fleet.Host{
+		Name: "a", Validators: []identity.ValidatorRange{{Start: 0, End: 64}},
+		Status: &protocol.SyncRequest{Containers: []protocol.Container{{Name: "vc", Kind: protocol.KindVC}}},
+	}
+
+	lease := &fleet.Lease{
+		ID: "l1", Host: "a", State: fleet.LeaseVerifying, GrantedAt: at(1200), AgentDoneAt: &done,
+		Needs: []protocol.Need{
+			{ID: "cl", Kind: protocol.NeedImage, Image: &protocol.ImageNeed{
+				Container: "beacon", Kind: protocol.KindCL, Team: "team", Image: "sigp/lighthouse:unstable",
+				FromDigest: "sha256:old", ToDigest: "sha256:new",
+			}},
+			{ID: "vc", Kind: protocol.NeedImage, Image: &protocol.ImageNeed{
+				Container: "vc", Kind: protocol.KindVC, Image: "private/vc:dev", ToDigest: "sha256:vc",
+			}},
+			{ID: "ov", Kind: protocol.NeedOverride, Override: &protocol.OverrideNeed{
+				Container: "vc", Image: "private/vc:override",
+			}},
+		},
+		Operation: &protocol.Operation{
+			LeaseID: "l1", Phase: protocol.PhaseVerifying, Disrupted: true, Error: "secret",
+			Steps: []protocol.Step{{NeedID: "cl", Status: protocol.StepDone}, {NeedID: "vc", Status: protocol.StepRunning}},
+		},
+		Error: "secret",
+	}
+
+	got := newPublicLease(lease, host, world.health, world.now)
+
+	assert.Equal(t, fleet.LeaseVerifying, got.State)
+	assert.Equal(t, protocol.PhaseVerifying, got.Phase)
+	assert.Equal(t, uint64(1200), *got.GrantedSlot)
+	assert.Equal(t, uint64(1210), *got.AgentDoneSlot)
+	assert.Equal(t, []identity.ValidatorRange{{Start: 0, End: 64}}, got.Validators)
+	require.Len(t, got.Steps, 3)
+	assert.Equal(t, PublicLeaseStep{
+		Kind: protocol.NeedImage, ContainerKind: protocol.KindCL, Image: "sigp/lighthouse:unstable",
+		FromDigest: "sha256:old", ToDigest: "sha256:new", Status: protocol.StepDone,
+	}, got.Steps[0])
+	assert.Equal(t, PublicLeaseStep{
+		Kind: protocol.NeedImage, ContainerKind: protocol.KindVC, Status: protocol.StepRunning,
+	}, got.Steps[1])
+	assert.Equal(t, PublicLeaseStep{
+		Kind: protocol.NeedOverride, ContainerKind: protocol.KindVC, Status: protocol.StepPending,
+	}, got.Steps[2])
+}

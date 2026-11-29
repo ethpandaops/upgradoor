@@ -135,6 +135,7 @@ func (s *Handler) Routes() []Route {
 		{Method: http.MethodGet, Pattern: "/api/v1/public/network", Public: s.handlePublicNetwork},
 		{Method: http.MethodGet, Pattern: "/api/v1/public/slots", Public: s.handlePublicSlots},
 		{Method: http.MethodGet, Pattern: "/api/v1/public/maintenance", Public: s.handlePublicMaintenance},
+		{Method: http.MethodGet, Pattern: "/api/v1/public/leases/{id}", Public: s.handlePublicLease},
 
 		{Method: http.MethodGet, Pattern: "/api/v1/hosts", User: s.handleHosts},
 		{Method: http.MethodGet, Pattern: "/api/v1/hosts/{name}", User: s.handleHost},

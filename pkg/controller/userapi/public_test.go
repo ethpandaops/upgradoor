@@ -75,8 +75,18 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 		{
 			path: "/api/v1/public/maintenance",
 			allowed: []string{
-				"windows", "host", "validators", "start", "end", "from", "to",
+				"windows", "lease", "host", "validators", "start", "end", "from", "to",
 				"fromSlot", "toSlot", "open", "work", "failed",
+			},
+		},
+		{
+			path: "/api/v1/public/leases/lease-zz",
+			allowed: []string{
+				"host", "validators", "start", "end", "state", "work", "phase", "disrupted", "outcome",
+				"cancelled", "grantedAt", "expiresAt", "startedAt", "agentDoneAt", "syncedSince", "readyAt",
+				"endedAt", "grantedSlot", "agentDoneSlot", "endedSlot", "steps", "kind", "containerKind",
+				"image", "fromDigest", "toDigest", "toRevision", "status", "pull", "attempt", "bytesDone",
+				"bytesTotal", "layersDone", "layersTotal", "now",
 			},
 		},
 		{
