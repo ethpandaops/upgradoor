@@ -46,6 +46,12 @@ const DRAWER_TABS: readonly { id: DrawerTab; label: string }[] = [
   { id: 'history', label: 'History' },
 ];
 
+/** linkedDrawerTab is the tab a link names with ?view=<tab> (?host=<name>&view=history), overview without one. */
+function linkedDrawerTab(): DrawerTab {
+  const view = new URLSearchParams(window.location.search).get('view');
+  return DRAWER_TABS.find(t => t.id === view)?.id ?? 'overview';
+}
+
 /**
  * HostDrawer shows one host of the Hosts table at the right edge: its state
  * and actions on top, the details in tabs. The tab stays when the drawer
@@ -68,7 +74,7 @@ export function HostDrawer({
   onAction: (intent: ActionIntent) => void;
 }) {
   const detail = useLiveHost(name);
-  const [tab, setTab] = useState<DrawerTab>('overview');
+  const [tab, setTab] = useState<DrawerTab>(linkedDrawerTab);
   const h = detail.data;
 
   let body: ReactNode;

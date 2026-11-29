@@ -278,6 +278,17 @@ describe('HostDrawer history', () => {
     );
   });
 
+  it('opens on the history when a link names it', async () => {
+    window.history.replaceState(null, '', '/?host=lighthouse-geth-2&view=history');
+    try {
+      const { drawer } = await openDrawer('lighthouse-geth-2');
+      expect(within(drawer).getByRole('tab', { name: /History/ })).toHaveAttribute('aria-selected', 'true');
+      expect(within(drawer).getByRole('table', { name: 'Leases of lighthouse-geth-2' })).toBeInTheDocument();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('shows only the leases to a login without audit', async () => {
     const { drawer, tab } = await openDrawer('lighthouse-geth-2', { mode: 'auth', loggedIn: true, profile: 'team' });
     await tab('History');
