@@ -9,6 +9,8 @@ import { formatBytes, shortDigest, shortRevision } from '../lib/format';
 
 const POLL_MS = 3000;
 
+const LEASE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
 const TERMINAL = new Set(['released', 'failed', 'expired', 'cancelled']);
 
 const PHASE_TEXT: Record<Phase, string> = {
@@ -34,6 +36,7 @@ export function LeasePage({ id }: { id: string }) {
   const [error, setError] = useState<unknown>();
 
   useEffect(() => {
+    if (!LEASE_ID.test(id)) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -57,6 +60,8 @@ export function LeasePage({ id }: { id: string }) {
       clearTimeout(timer);
     };
   }, [api, id]);
+
+  if (!LEASE_ID.test(id)) return <Empty>That is not a lease ID.</Empty>;
 
   if (!lease) {
     if (error) return <ErrorBanner error={error} what={`lease ${id}`} />;

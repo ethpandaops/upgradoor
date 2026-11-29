@@ -3,6 +3,7 @@ package userapi
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
@@ -66,11 +67,20 @@ type PublicPull struct {
 	LayersTotal int   `json:"layersTotal,omitempty"`
 }
 
+var leaseIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 // handlePublicLease serves GET /api/v1/public/leases/{id}.
 func (s *Handler) handlePublicLease(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	lease, err := s.opts.Store.GetLease(ctx, r.PathValue("id"))
+	id := r.PathValue("id")
+	if !leaseIDPattern.MatchString(id) {
+		httpjson.Error(s.log, w, http.StatusNotFound, "unknown lease")
+
+		return
+	}
+
+	lease, err := s.opts.Store.GetLease(ctx, id)
 
 	switch {
 	case err == nil && !lease.Recheck:
