@@ -73,6 +73,13 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 			},
 		},
 		{
+			path: "/api/v1/public/maintenance",
+			allowed: []string{
+				"windows", "host", "validators", "start", "end", "from", "to",
+				"fromSlot", "toSlot", "open", "work", "failed",
+			},
+		},
+		{
 			path: "/api/v1/config",
 			allowed: []string{
 				"network", "version", "authProviderUrl", "authService", "uiScript", "uiScriptIntegrity",
