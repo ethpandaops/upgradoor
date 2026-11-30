@@ -465,6 +465,38 @@ func TestLeaseFollowsThePullProgress(t *testing.T) {
 	assert.Equal(t, int64(40), b.lease("a").Operation.Pull.BytesDone)
 }
 
+// The lease notes the sync whose report first said the host was disrupted,
+// and keeps it.
+func TestLeaseNotesWhenTheHostWasDisrupted(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.host("a", 10)
+	b.wantsImage("a", imgLighthouse, digestA)
+	b.step()
+
+	b.report("a", protocol.PhasePulling, false)
+	b.step()
+	assert.Nil(t, b.lease("a").DisruptedAt, "pulling stops nothing")
+
+	b.advance(time.Minute)
+	b.report("a", protocol.PhaseApplying, true)
+	b.step()
+
+	disrupted := b.w.Now
+	require.NotNil(t, b.lease("a").DisruptedAt)
+	assert.Equal(t, disrupted, *b.lease("a").DisruptedAt)
+
+	b.advance(time.Minute)
+	b.report("a", protocol.PhaseStarting, true)
+	b.step()
+	b.advance(time.Minute)
+	b.finish("a")
+	b.step()
+
+	require.NotNil(t, b.lease("a").AgentDoneAt)
+	assert.Equal(t, b.w.Now, *b.lease("a").AgentDoneAt)
+	assert.Equal(t, disrupted, *b.lease("a").DisruptedAt, "never moved")
+}
+
 func TestStepOutcomes(t *testing.T) {
 	imgKey := imageKey("", imgLighthouse, digestA)
 	pkgKey := packagesKey("2.0")

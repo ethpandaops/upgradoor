@@ -708,6 +708,8 @@ export interface Lease {
   grantedBy: string;
   grantedAt: string;
   expiresAt: string;
+  /** The sync that first reported the operation as disrupting the host. */
+  disruptedAt?: string;
   agentDoneAt?: string;
   endedAt?: string;
   operation?: Operation;
@@ -1748,11 +1750,13 @@ export interface PublicLease {
   grantedAt: string;
   expiresAt: string;
   startedAt?: string;
+  disruptedAt?: string;
   agentDoneAt?: string;
   syncedSince?: string;
   readyAt?: string;
   endedAt?: string;
   grantedSlot?: number;
+  disruptedSlot?: number;
   agentDoneSlot?: number;
   endedSlot?: number;
   steps: PublicLeaseStep[] | null;

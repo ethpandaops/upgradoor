@@ -414,6 +414,9 @@ type Lease struct {
 
 	GrantedAt time.Time `json:"grantedAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// DisruptedAt is the sync that first reported the operation as
+	// disrupting the host; never moved afterwards.
+	DisruptedAt *time.Time `json:"disruptedAt,omitempty"`
 	// AgentDoneAt is when the agent first reported a terminal phase.
 	AgentDoneAt *time.Time `json:"agentDoneAt,omitempty"`
 	// SyncedSince is the start of the current unbroken run of syncs, after

@@ -115,6 +115,11 @@ func (p *pass) advanceRunning(l *fleet.Lease, hv *hostView, op *protocol.Operati
 func (p *pass) applyOperation(l *fleet.Lease, hv *hostView, op *protocol.Operation) {
 	l.Operation = cloneOperation(op)
 
+	if op.Disrupted && l.DisruptedAt == nil {
+		at := p.syncedAt(hv)
+		l.DisruptedAt = &at
+	}
+
 	switch op.Phase {
 	case protocol.PhaseFailed:
 		// An agent that stopped because a person ended the lease cancelled
@@ -129,11 +134,7 @@ func (p *pass) applyOperation(l *fleet.Lease, hv *hostView, op *protocol.Operati
 			p.chargeHost(l)
 		}
 	case protocol.PhaseDone:
-		doneAt := hv.h.LastSeen
-		if doneAt.After(p.now) || doneAt.IsZero() {
-			doneAt = p.now
-		}
-
+		doneAt := p.syncedAt(hv)
 		l.AgentDoneAt = &doneAt
 
 		// A step that ran without a restart (a package upgrade that touched
@@ -151,6 +152,17 @@ func (p *pass) applyOperation(l *fleet.Lease, hv *hostView, op *protocol.Operati
 	default:
 		l.State = fleet.LeaseRunning
 	}
+}
+
+// syncedAt is when the host's last sync arrived; now when that is unknown
+// or ahead of the clock.
+func (p *pass) syncedAt(hv *hostView) time.Time {
+	at := hv.h.LastSeen
+	if at.After(p.now) || at.IsZero() {
+		return p.now
+	}
+
+	return at
 }
 
 // verify releases a verifying lease when the host is ready and fails it when

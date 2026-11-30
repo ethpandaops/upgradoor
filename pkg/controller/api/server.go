@@ -39,6 +39,8 @@ type Store interface {
 	RecordSync(ctx context.Context, sync *store.HostSync) (*store.SyncResult, error)
 	GetHost(ctx context.Context, name string) (*fleet.Host, error)
 	ListHosts(ctx context.Context) ([]*fleet.Host, error)
+	// ValidatorRanges returns the stored validator ranges inventory.
+	ValidatorRanges(ctx context.Context) (*fleet.ValidatorRanges, error)
 
 	SaveInventory(ctx context.Context, host string, inv *protocol.Inventory) error
 	GetInventory(ctx context.Context, host string) (*protocol.Inventory, error)

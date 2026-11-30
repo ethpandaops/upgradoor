@@ -1186,6 +1186,8 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       grantedBy: 'scheduler',
       grantedAt: at(9 * 60),
       expiresAt: at(9 * 60 - 30 * 60),
+      // Pulled for four minutes, then took the node down.
+      disruptedAt: at(5 * 60),
       // Done two minutes ago, at head with peers for 30 s: the node part of
       // the readiness check waits for that to last a minute.
       agentDoneAt: at(2 * 60),

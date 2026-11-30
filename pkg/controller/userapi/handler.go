@@ -31,6 +31,7 @@ type Store interface {
 	ListPackages(ctx context.Context, filter *store.PackageFilter) (*store.PackagePage, error)
 	AuditActors(ctx context.Context) (people []store.AuditActor, agents int, err error)
 	ListSSHLogins(ctx context.Context, filter *store.SSHLoginFilter) (*store.SSHLoginPage, error)
+	ValidatorRanges(ctx context.Context) (*fleet.ValidatorRanges, error)
 	ListSlotParticipation(ctx context.Context, fromSlot uint64) ([]fleet.SlotParticipation, error)
 	SumHostSlotRuns(
 		ctx context.Context, fromSlot, toSlot, gap, minSlots uint64, perSlot []string,
@@ -93,6 +94,8 @@ type Handler struct {
 	views *views.Views
 	users *userAuth
 	authz authz.Authorizer
+
+	maintenance maintenanceCache
 }
 
 // New returns the user API over opts.

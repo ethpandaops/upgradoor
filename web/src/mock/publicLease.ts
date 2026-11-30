@@ -31,6 +31,7 @@ export function publicLease(l: Lease, now: number): PublicLease {
     grantedAt: l.grantedAt,
     expiresAt: l.expiresAt,
     startedAt: l.operation?.startedAt,
+    disruptedAt: l.disruptedAt,
     agentDoneAt: l.agentDoneAt,
     readyAt: l.readyAt,
     endedAt: l.endedAt,

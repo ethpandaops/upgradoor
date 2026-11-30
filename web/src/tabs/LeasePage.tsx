@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
+import { ApiError } from '../api/client';
 import type { Phase, PublicLease, PublicLeaseStep } from '../api/types';
 import { useApp } from '../appContext';
 import { RelTime, Timestamp } from '../components/RelTime';
@@ -8,6 +9,9 @@ import { LeaseOutcomeBadge, LeaseStateBadge, StepBadge, WORK_LABEL } from '../co
 import { formatBytes, shortDigest, shortRevision } from '../lib/format';
 
 const POLL_MS = 3000;
+
+/** RETRY_MS is the wait after a failed load other than an unknown lease. */
+const RETRY_MS = POLL_MS * 5;
 
 const LEASE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -28,12 +32,14 @@ const PHASE_TEXT: Record<Phase, string> = {
 /**
  * LeasePage is the read-only, public view of one lease (#lease/<id>): what
  * upgradoor does on a host, how far it got and when the host was down. It
- * refreshes until the lease ends; explorers link here from a missed slot.
+ * refreshes until the lease ends or turns out unknown; explorers link here
+ * from a missed slot.
  */
 export function LeasePage({ id }: { id: string }) {
   const { api } = useApp();
   const [lease, setLease] = useState<PublicLease>();
   const [error, setError] = useState<unknown>();
+  const [unknownId, setUnknownId] = useState<string>();
 
   useEffect(() => {
     if (!LEASE_ID.test(id)) return;
@@ -49,7 +55,11 @@ export function LeasePage({ id }: { id: string }) {
       } catch (err) {
         if (abort.signal.aborted) return;
         setError(err);
-        timer = setTimeout(() => void load(), POLL_MS * 5);
+        if (err instanceof ApiError && err.status === 404) {
+          setUnknownId(id);
+          return;
+        }
+        timer = setTimeout(() => void load(), RETRY_MS);
       }
     };
 
@@ -64,6 +74,13 @@ export function LeasePage({ id }: { id: string }) {
   if (!LEASE_ID.test(id)) return <Empty>That is not a lease ID.</Empty>;
 
   if (!lease) {
+    if (unknownId === id) {
+      return (
+        <Empty>
+          Unknown lease <span className="font-mono">{id}</span>.
+        </Empty>
+      );
+    }
     if (error) return <ErrorBanner error={error} what={`lease ${id}`} />;
     return <Loading what={`lease ${id}`} />;
   }
@@ -131,6 +148,12 @@ export function LeasePage({ id }: { id: string }) {
         <ol aria-label="Timeline" className="flex flex-col gap-1 text-sm/6">
           <Moment label="Granted" at={lease.grantedAt} slot={lease.grantedSlot} />
           <Moment label="Agent started" at={lease.startedAt} />
+          <Moment
+            label="Host disrupted"
+            at={lease.disruptedAt}
+            slot={lease.disruptedSlot}
+            pending={open ? undefined : lease.disrupted ? 'not recorded' : 'never'}
+          />
           <Moment label="Agent done" at={lease.agentDoneAt} slot={lease.agentDoneSlot} />
           <Moment label="Node back at head with peers" at={lease.syncedSince} />
           {open && lease.readyAt && <Moment label="Ready if it stays at head" at={lease.readyAt} />}

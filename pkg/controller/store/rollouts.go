@@ -587,6 +587,7 @@ func upsertLease(ctx context.Context, tx *sql.Tx, lease *fleet.Lease) error {
 	stored := *lease
 	stored.GrantedAt = storedTime(stored.GrantedAt)
 	stored.ExpiresAt = storedTime(stored.ExpiresAt)
+	stored.DisruptedAt = storedTimePtr(stored.DisruptedAt)
 	stored.AgentDoneAt = storedTimePtr(stored.AgentDoneAt)
 	stored.SyncedSince = storedTimePtr(stored.SyncedSince)
 	stored.SyncedUntil = storedTimePtr(stored.SyncedUntil)

@@ -2,9 +2,11 @@ package userapi
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
@@ -17,6 +19,8 @@ import (
 const (
 	defaultMaintenanceWindow = 24 * 3600
 	maxMaintenanceWindow     = 14 * 24 * 3600
+	// maintenanceCacheTTL is how long the windows are served from memory.
+	maintenanceCacheTTL = 5 * time.Second
 )
 
 // Maintenance is the body of GET /api/v1/public/maintenance.
@@ -55,8 +59,6 @@ func publicValidators(ranges []identity.ValidatorRange) []PublicValidatorRange {
 
 // handlePublicMaintenance serves GET /api/v1/public/maintenance?window=<seconds>.
 func (s *Handler) handlePublicMaintenance(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	window := time.Duration(defaultMaintenanceWindow) * time.Second
 
 	if raw := r.URL.Query().Get("window"); raw != "" {
@@ -71,43 +73,85 @@ func (s *Handler) handlePublicMaintenance(w http.ResponseWriter, r *http.Request
 		window = time.Duration(min(seconds, maxMaintenanceWindow)) * time.Second
 	}
 
-	health := s.opts.Beacon.Health()
+	at, windows, err := s.maintenance.get(r.Context(), s)
+	if err != nil {
+		httpjson.InternalError(s.log, w, r, err)
+
+		return
+	}
+
+	since := at.Add(-window)
+	out := Maintenance{Windows: make([]MaintenanceWindow, 0, len(windows))}
+
+	for i := range windows {
+		if windows[i].To.After(since) {
+			out.Windows = append(out.Windows, windows[i])
+		}
+	}
+
+	httpjson.Write(s.log, w, http.StatusOK, out)
+}
+
+// maintenanceCache holds the windows of the longest window for
+// maintenanceCacheTTL; every answer is cut from them. One load at a time:
+// concurrent requests wait for it.
+type maintenanceCache struct {
+	mu      sync.Mutex
+	at      time.Time
+	windows []MaintenanceWindow
+}
+
+func (c *maintenanceCache) get(ctx context.Context, s *Handler) (time.Time, []MaintenanceWindow, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	now := s.now()
-	since := now.Add(-window)
+	if !c.at.IsZero() && !now.Before(c.at) && now.Sub(c.at) < maintenanceCacheTTL {
+		return c.at, c.windows, nil
+	}
+
+	since := now.Add(-maxMaintenanceWindow * time.Second)
 
 	leases, err := s.opts.Store.ListLeases(ctx, store.LeaseFilter{EndsAfter: since, Limit: maxOutageLeases})
 	if err != nil {
-		httpjson.InternalError(s.log, w, r, err)
-
-		return
+		return time.Time{}, nil, err
 	}
 
-	hosts, err := s.opts.Store.ListHosts(ctx)
+	ranges, err := s.opts.Store.ValidatorRanges(ctx)
 	if err != nil {
-		httpjson.InternalError(s.log, w, r, err)
-
-		return
+		return time.Time{}, nil, err
 	}
 
-	httpjson.Write(s.log, w, http.StatusOK, maintenanceWindows(leases, hosts, &health, now, since))
+	health := s.opts.Beacon.Health()
+
+	c.at = now
+	c.windows = maintenanceWindows(leases, ranges.Ranges, &health, now, since).Windows
+
+	return c.at, c.windows, nil
 }
 
 func maintenanceWindows(
-	leases []*fleet.Lease, hosts []*fleet.Host, health *fleet.NetworkHealth, now, since time.Time,
+	leases []*fleet.Lease, ranges []fleet.HostRange, health *fleet.NetworkHealth, now, since time.Time,
 ) Maintenance {
-	validators := make(map[string][]identity.ValidatorRange, len(hosts))
-	for _, host := range hosts {
-		validators[host.Name] = host.Validators
+	validators := make(map[string][]identity.ValidatorRange, len(leases))
+	for _, r := range ranges {
+		validators[r.Host] = append(validators[r.Host], r.ValidatorRange)
 	}
 
 	out := Maintenance{Windows: make([]MaintenanceWindow, 0, len(leases))}
 
 	for _, l := range leases {
-		if l.Recheck || l.State == fleet.LeaseExpired || l.Impact == protocol.ImpactIndependent {
+		if l.Recheck || l.State == fleet.LeaseExpired || l.Impact == protocol.ImpactIndependent || !leaseDisrupted(l) {
 			continue
 		}
 
+		from := disruptedAt(l)
+
 		end := leaseEnd(l, now)
+		if end.Before(from) {
+			end = from
+		}
+
 		if !end.After(since) {
 			continue
 		}
@@ -116,7 +160,7 @@ func maintenanceWindows(
 			Lease:      l.ID,
 			Host:       l.Host,
 			Validators: publicValidators(validators[l.Host]),
-			From:       l.GrantedAt.UTC(),
+			From:       from.UTC(),
 			To:         end.UTC(),
 			Open:       !l.State.Terminal(),
 			Work:       leaseWork(l),
@@ -139,4 +183,23 @@ func maintenanceWindows(
 	})
 
 	return out
+}
+
+// leaseDisrupted reports whether the agent took something down for the lease.
+func leaseDisrupted(l *fleet.Lease) bool {
+	return l.DisruptedAt != nil || (l.Operation != nil && l.Operation.Disrupted)
+}
+
+// disruptedAt is when the lease started to disrupt its host. Leases recorded
+// without DisruptedAt fall back to the start of the operation, then to the
+// grant.
+func disruptedAt(l *fleet.Lease) time.Time {
+	switch {
+	case l.DisruptedAt != nil:
+		return *l.DisruptedAt
+	case l.Operation != nil && !l.Operation.StartedAt.IsZero():
+		return l.Operation.StartedAt
+	default:
+		return l.GrantedAt
+	}
 }

@@ -1,5 +1,5 @@
 {
- "version": "90a84cac7989",
+ "version": "2de45e4d320c",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -876,6 +876,11 @@
    {
     "n": "expiresAt",
     "t": "t"
+   },
+   {
+    "n": "disruptedAt",
+    "t": "t",
+    "omit": true
    },
    {
     "n": "agentDoneAt",

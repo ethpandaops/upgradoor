@@ -29,12 +29,14 @@ type PublicLease struct {
 	GrantedAt   time.Time  `json:"grantedAt"`
 	ExpiresAt   time.Time  `json:"expiresAt"`
 	StartedAt   *time.Time `json:"startedAt,omitempty"`
+	DisruptedAt *time.Time `json:"disruptedAt,omitempty"`
 	AgentDoneAt *time.Time `json:"agentDoneAt,omitempty"`
 	SyncedSince *time.Time `json:"syncedSince,omitempty"`
 	ReadyAt     *time.Time `json:"readyAt,omitempty"`
 	EndedAt     *time.Time `json:"endedAt,omitempty"`
 
 	GrantedSlot   *uint64 `json:"grantedSlot,omitempty"`
+	DisruptedSlot *uint64 `json:"disruptedSlot,omitempty"`
 	AgentDoneSlot *uint64 `json:"agentDoneSlot,omitempty"`
 	EndedSlot     *uint64 `json:"endedSlot,omitempty"`
 
@@ -115,6 +117,7 @@ func newPublicLease(l *fleet.Lease, host *fleet.Host, health *fleet.NetworkHealt
 		Cancelled:   l.Cancelled != nil,
 		GrantedAt:   l.GrantedAt.UTC(),
 		ExpiresAt:   l.ExpiresAt.UTC(),
+		DisruptedAt: utcPtr(l.DisruptedAt),
 		AgentDoneAt: utcPtr(l.AgentDoneAt),
 		SyncedSince: utcPtr(l.SyncedSince),
 		ReadyAt:     utcPtr(l.ReadyAt),
@@ -128,6 +131,7 @@ func newPublicLease(l *fleet.Lease, host *fleet.Host, health *fleet.NetworkHealt
 	}
 
 	out.GrantedSlot = slotOf(health, &out.GrantedAt)
+	out.DisruptedSlot = slotOf(health, out.DisruptedAt)
 	out.AgentDoneSlot = slotOf(health, out.AgentDoneAt)
 	out.EndedSlot = slotOf(health, out.EndedAt)
 
