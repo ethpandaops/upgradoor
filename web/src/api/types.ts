@@ -708,6 +708,8 @@ export interface Lease {
   grantedBy: string;
   grantedAt: string;
   expiresAt: string;
+  /** The sync that first reported the operation as disrupting the host. */
+  disruptedAt?: string;
   agentDoneAt?: string;
   endedAt?: string;
   operation?: Operation;
@@ -1714,3 +1716,50 @@ export type LiveView = keyof LiveViews;
 
 /** PRIVATE_VIEWS are the views only the authenticated stream carries. */
 export const PRIVATE_VIEWS: readonly LiveView[] = ['hosts', 'clients', 'plan', 'rollouts', 'audit'];
+
+/** userapi.PublicLeaseStep: one need of a lease as everybody may see it. */
+export interface PublicLeaseStep {
+  kind: NeedKind;
+  containerKind?: ContainerKind;
+  image?: string;
+  fromDigest?: string;
+  toDigest?: string;
+  toRevision?: string;
+  status: StepStatus;
+}
+
+/** userapi.PublicPull: how far the image pull in flight got. */
+export interface PublicPull {
+  attempt?: number;
+  bytesDone?: number;
+  bytesTotal?: number;
+  layersDone?: number;
+  layersTotal?: number;
+}
+
+/** userapi.PublicLease: GET /api/v1/public/leases/{id}. */
+export interface PublicLease {
+  host: string;
+  validators: { start: number; end: number }[];
+  state: LeaseState;
+  work: string;
+  phase?: Phase;
+  disrupted?: boolean;
+  outcome?: LeaseOutcome;
+  cancelled?: boolean;
+  grantedAt: string;
+  expiresAt: string;
+  startedAt?: string;
+  disruptedAt?: string;
+  agentDoneAt?: string;
+  syncedSince?: string;
+  readyAt?: string;
+  endedAt?: string;
+  grantedSlot?: number;
+  disruptedSlot?: number;
+  agentDoneSlot?: number;
+  endedSlot?: number;
+  steps: PublicLeaseStep[] | null;
+  pull?: PublicPull;
+  now: string;
+}

@@ -451,6 +451,10 @@ func (f *Store) ListLeases(_ context.Context, filter store.LeaseFilter) ([]*flee
 			continue
 		}
 
+		if !filter.EndsAfter.IsZero() && l.EndedAt != nil && !l.EndedAt.After(filter.EndsAfter) {
+			continue
+		}
+
 		if filter.Limit > 0 && len(out) >= filter.Limit {
 			break
 		}

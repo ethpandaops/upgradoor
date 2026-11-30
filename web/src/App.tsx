@@ -10,13 +10,14 @@ import { DEFAULT_SERVICE, PermissionsProvider } from './components/Permissions';
 import { PprofGate, isPprofPath } from './components/PprofGate';
 import { NowProvider } from './components/RelTime';
 import { Button, Loading, cx } from './components/primitives';
-import { useHashTab } from './hooks/useHashTab';
+import { useHashSub, useHashTab } from './hooks/useHashTab';
 import { useTheme } from './hooks/useTheme';
 import { FEATURE } from './lib/permissions';
 import { includeSiteScript } from './lib/siteScript';
 import { AuditTab } from './tabs/AuditTab';
 import { ClientsTab } from './tabs/ClientsTab';
 import { HostsTab } from './tabs/HostsTab';
+import { LeasePage } from './tabs/LeasePage';
 import { OverviewTab } from './tabs/OverviewTab';
 import { PackagesTab } from './tabs/PackagesTab';
 import { RolloutsTab } from './tabs/RolloutsTab';
@@ -190,6 +191,7 @@ function ShellBody({ auth, config, mock }: { auth: AuthStore; config: Config; mo
   // A link to a host (?host=<name>) without a tab opens the Hosts tab.
   const [linkedHost] = useState(() => new URLSearchParams(window.location.search).has('host'));
   const [wanted, setTab] = useHashTab<TabId>(TABS, linkedHost ? 'hosts' : 'overview');
+  const [leaseId] = useHashSub('lease');
   const [gateFailing, setGateFailing] = useState(() => mock?.gateFailing() ?? false);
   const [mockLogin, setMockLogin] = useState(() => mock?.login?.current() ?? '');
   const tabRefs = useRef(new Map<TabId, HTMLButtonElement>());
@@ -269,6 +271,7 @@ function ShellBody({ auth, config, mock }: { auth: AuthStore; config: Config; mo
       panel = waiting ? <Loading what="the SSH logins" /> : <SSHLoginsTab />;
       break;
   }
+  if (leaseId !== '') panel = <LeasePage id={leaseId} />;
 
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">

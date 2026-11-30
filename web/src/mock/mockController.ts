@@ -83,6 +83,7 @@ import {
 import { ClientQueryError, clientHostsPage, clientIndex, groupPolicy, type ClientIndex } from './clients';
 import { MockHostActionError, seedHostActions, startHostAction } from './hostActions';
 import { OFF_SLOTS, capOutages, outageSpans, type Deviation } from './outages';
+import { publicLease } from './publicLease';
 import { MockSources } from './sources';
 import { sshLoginsPage } from './sshLogins';
 import {
@@ -568,6 +569,13 @@ export class MockController {
           return this.config();
         case 'public/slots':
           return this.slots(q.get('window'), false);
+      }
+      const leaseRoute = /^public\/leases\/([^/]+)$/.exec(route);
+      if (leaseRoute) {
+        const id = decodeURIComponent(leaseRoute[1] ?? '');
+        const lease = this.data.leases.find(l => l.id === id && !l.recheck);
+        if (!lease) throw new HttpError(404, 'unknown lease');
+        return publicLease(lease, this.now());
       }
     }
 

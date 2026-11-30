@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,6 +48,8 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 
 	tests := []struct {
 		path    string
+		setup   func(*controllertest.Store)
+		want    string
 		allowed []string
 	}{
 		{
@@ -73,6 +76,30 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 			},
 		},
 		{
+			path: "/api/v1/public/maintenance",
+			setup: func(st *controllertest.Store) {
+				grantLeakLease(st)
+				st.Leases[0].ID = "146d4f3fac8c712f"
+			},
+			want: `"host":"lighthouse-geth-1","validators":[],"from":"2026-11-14T11:52:00Z"`,
+			allowed: []string{
+				"windows", "lease", "host", "validators", "start", "end", "from", "to",
+				"fromSlot", "toSlot", "open", "work", "failed",
+			},
+		},
+		{
+			path:  "/api/v1/public/leases/lease-zz",
+			setup: grantLeakLease,
+			want:  `"disruptedAt":"2026-11-14T11:52:00Z"`,
+			allowed: []string{
+				"host", "validators", "start", "end", "state", "work", "phase", "disrupted", "outcome",
+				"cancelled", "grantedAt", "expiresAt", "startedAt", "disruptedAt", "agentDoneAt", "syncedSince",
+				"readyAt", "endedAt", "grantedSlot", "disruptedSlot", "agentDoneSlot", "endedSlot", "steps", "kind", "containerKind",
+				"image", "fromDigest", "toDigest", "toRevision", "status", "pull", "attempt", "bytesDone",
+				"bytesTotal", "layersDone", "layersTotal", "now",
+			},
+		},
+		{
 			path: "/api/v1/config",
 			allowed: []string{
 				"network", "version", "authProviderUrl", "authService", "uiScript", "uiScriptIntegrity",
@@ -91,6 +118,10 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 				h := newHarness(t, nil)
 				controllertest.LeakFixture(t, h.store, h.sched, h.beacon)
 
+				if tt.setup != nil {
+					tt.setup(h.store)
+				}
+
 				if !withPlan {
 					h.sched.Set(func(f *controllertest.Scheduler) { f.CurrentPlan = nil })
 				}
@@ -100,6 +131,7 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 				require.Equal(t, httpjson.ContentTypeJSON, rec.Header().Get("Content-Type"))
 
 				raw := rec.Body.String()
+				assert.Contains(t, raw, tt.want)
 
 				var parsed any
 				require.NoError(t, json.Unmarshal([]byte(raw), &parsed))
@@ -114,6 +146,17 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 			})
 		}
 	}
+}
+
+func grantLeakLease(st *controllertest.Store) {
+	st.Lock()
+	defer st.Unlock()
+
+	disrupted, ended := controllertest.Epoch.Add(-8*time.Minute), controllertest.Epoch.Add(-5*time.Minute)
+	st.Leases[0].GrantedAt = controllertest.Epoch.Add(-10 * time.Minute)
+	st.Leases[0].DisruptedAt = &disrupted
+	st.Leases[0].Operation.Disrupted = true
+	st.Leases[0].EndedAt = &ended
 }
 
 // TestLeakFixtureIsVisibleToUsers makes sure the leak test would notice: the

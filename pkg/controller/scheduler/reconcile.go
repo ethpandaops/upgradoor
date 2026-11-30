@@ -587,6 +587,7 @@ func cloneRollout(r *fleet.Rollout) *fleet.Rollout {
 func cloneLease(l *fleet.Lease) *fleet.Lease {
 	c := *l
 	c.Needs = slices.Clone(l.Needs)
+	c.DisruptedAt = cloneTime(l.DisruptedAt)
 	c.AgentDoneAt = cloneTime(l.AgentDoneAt)
 	c.SyncedSince = cloneTime(l.SyncedSince)
 	c.SyncedUntil = cloneTime(l.SyncedUntil)

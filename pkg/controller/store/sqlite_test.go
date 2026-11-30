@@ -605,8 +605,9 @@ func fillHistory(t *testing.T, s Store, ended int) {
 	require.NoError(t, err)
 }
 
-// What the scheduler reads on every tick, and what the API reads on every
-// sync of an agent, must not read a whole table that only ever grows: the
+// What the scheduler reads on every tick, what the API reads on every sync
+// of an agent and what the public maintenance view reads must not read a
+// whole table that only ever grows: the
 // leases, rollouts and directives that ended are kept. Every such query
 // finds its rows through an index, so a tick costs what is open, however
 // long the controller has run and however large the fleet is.
@@ -638,6 +639,9 @@ func TestTickQueriesDoNotScanTheHistory(t *testing.T) {
 		}},
 		{"pending directives of a host", "directives", func() (string, []any) {
 			return directivesQuery(DirectiveFilter{PendingOnly: true, Host: "node-1"})
+		}},
+		{"leases that ended after a time", "leases", func() (string, []any) {
+			return leasesQuery(LeaseFilter{EndsAfter: at(700), Limit: 4000})
 		}},
 		{"a lease by its ID", "leases", func() (string, []any) {
 			return `SELECT data FROM leases WHERE id = ?`, []any{"open-0"}

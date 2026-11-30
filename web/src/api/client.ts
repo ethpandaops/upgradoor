@@ -8,6 +8,7 @@ import type {
   ClientPolicyRequest,
   Clients,
   Config,
+  PublicLease,
   DataSources,
   ErrorBody,
   EndLeaseRequest,
@@ -256,6 +257,11 @@ export class ApiClient {
   /** publicSlots is the fleet-wide slot history of the last windowSeconds. */
   publicSlots(windowSeconds: number, signal?: AbortSignal): Promise<SlotHistory> {
     return this.request(`/api/v1/public/slots${query({ window: windowSeconds })}`, { user: false, signal });
+  }
+
+  /** publicLease is one lease as everybody may watch it. */
+  publicLease(id: string, signal?: AbortSignal): Promise<PublicLease> {
+    return this.request(`/api/v1/public/leases/${encodeURIComponent(id)}`, { user: false, signal });
   }
 
   // -------------------------------------------------------------- user
