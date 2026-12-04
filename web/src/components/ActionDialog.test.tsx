@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ActionResult, HostGroupRow } from '../api/types';
+import type { ActionResult } from '../api/types';
 import { buildHoldRequest, buildRolloutHostsRequest, buildScopeRequest } from '../lib/actionRequests';
 import { createHarness, renderWithApp, type Harness, PRIMARY } from '../test/harness';
 import { offlineIntent } from '../lib/intents';
@@ -176,25 +176,13 @@ describe('ActionDialog: despite the network state', () => {
 });
 
 describe('ActionDialog: host groups', () => {
-  /** closeWindow makes the stream show the grant window of sync-test-ci closed. */
+  /** closeWindow gives sync-test-ci a grant window, which the mock keeps closed. */
   function closeWindow(h: Harness) {
-    const mock = h.controller as unknown as { hostGroupRows: () => HostGroupRow[] };
-    const rows = mock.hostGroupRows.bind(h.controller);
-    vi.spyOn(mock, 'hostGroupRows').mockImplementation(() =>
-      rows().map(r =>
-        r.name === 'sync-test-ci'
-          ? {
-              ...r,
-              windowOpen: false,
-              windowNext: '2099-01-03T02:00:00Z',
-              effective: {
-                ...r.effective,
-                grantWindow: { spans: [{ days: ['sat'], start: '02:00', duration: '4h' }] },
-              },
-            }
-          : r
-      )
-    );
+    const layers = h.controller.data.hostGroupLayers;
+    layers['sync-test-ci'] = {
+      ...layers['sync-test-ci'],
+      grantWindow: { spans: [{ days: ['sat'], start: '02:00', duration: '4h' }] },
+    };
   }
 
   it('offers to pass the closed grant window of the hosts group, and sends ignoreWindow', async () => {

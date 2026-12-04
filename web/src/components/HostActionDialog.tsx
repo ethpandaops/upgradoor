@@ -53,10 +53,10 @@ export function HostActionDialog({
   onClose: () => void;
   onDone: (result: ActionResult) => void;
 }) {
-  const { api } = useApp();
+  const { api, config } = useApp();
   const priv = usePrivateAccess();
   const plan = useLive('plan', priv);
-  const network = useLive('public-network');
+  const network = useLive('public-network', config.modules.network);
   const gate = plan.data?.gate ?? network.data;
 
   const choices = intent.action ? intent.choices.filter(c => c.name === intent.action) : intent.choices;

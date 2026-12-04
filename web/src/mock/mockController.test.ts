@@ -213,4 +213,40 @@ describe('MockController host groups', () => {
     });
     expect(refused.status).toBe(400);
   });
+
+  it('refuses a manual action on hosts of several groups', async () => {
+    const mock = new MockController({ fleet: 'groups' });
+    for (const path of ['actions/reboot', 'actions/host-action']) {
+      const res = await mock.fetch(`/api/v1/${path}`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'restart', hosts: ['teku-besu-1', 'tooling-1'], all: false, reason: '' }),
+      });
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('hosts of several groups selected: default, sync-test-ci');
+    }
+  });
+
+  it('keeps the members of a rollout out of a closed grant window until it ignores the window', async () => {
+    const mock = new MockController({ fleet: 'groups' });
+    mock.data.hostGroupLayers['sync-test-ci'] = {
+      grantWindow: { spans: [{ days: ['sat'], start: '02:00', duration: '4h' }] },
+    };
+    const { rollout } = await call<ActionResult>(mock, 'actions/roll', {
+      hosts: ['tooling-1'],
+      all: false,
+      containers: [],
+      staggered: true,
+      force: false,
+      ignoreBudget: false,
+      reason: '',
+    });
+    const waiting = async () =>
+      list((await call<Plan>(mock, 'plan', undefined, 'GET')).queue).find(q => q.host === 'tooling-1');
+
+    expect(await waiting()).toMatchObject({ wait: 'window', rollout });
+    expect((await waiting())?.reason).toMatch(/^outside window, opens \d{4}-\d\d-\d\dT02:00:00Z$/);
+
+    await call<ActionResult>(mock, 'actions/ignore-window', { rollout, reason: 'urgent' });
+    expect((await waiting())?.wait).not.toBe('window');
+  });
 });

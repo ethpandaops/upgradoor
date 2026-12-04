@@ -353,7 +353,8 @@ describe('OverviewTab, modules and host groups', () => {
 
     const card = await screen.findByRole('region', { name: 'Host groups' });
     const row = async (name: string) => (await within(card).findByText(name)).closest('tr') as HTMLElement;
-    expect(await row('mock-devnet-0')).toBeInTheDocument();
+    // The network-bound group with validators shows their budget too.
+    expect(await row('mock-devnet-0')).toHaveTextContent(/\d \/ \d+ · [\d.]+% of [\d.]+% validators offline/);
     // Group, hosts, needs, busy, leased against the limit, state.
     expect(await row('sync-test-ci')).toHaveTextContent(/^sync-test-ci1\d1\d \/ 1/);
     expect(await row('benchmark-ci')).toHaveTextContent(/^benchmark-ci0000 \/ 0window closed/);

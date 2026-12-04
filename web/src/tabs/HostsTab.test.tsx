@@ -2,6 +2,8 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
+import { list } from '../api/types';
+import { setKept } from '../hooks/useKept';
 import { shortDigest } from '../lib/format';
 import { LIGHTHOUSE_IMAGE, currentDigest } from '../mock/fixture';
 import { createHarness, renderWithApp, PRIMARY } from '../test/harness';
@@ -582,11 +584,50 @@ describe('HostsTab, host groups', () => {
     expect(screen.getByRole('complementary', { name: 'Host tooling-1' })).toBeInTheDocument();
   });
 
+  it('unfolds the section of a host the URL opens, so the drawer steps through it', async () => {
+    const user = userEvent.setup();
+    setKept('hosts.collapsed', new Set(['']));
+    window.history.replaceState(null, '', '/?host=teku-reth-1');
+    await renderGroups();
+
+    expect(screen.getByRole('button', { name: 'mock-devnet-0' })).toHaveAttribute('aria-expanded', 'true');
+    await screen.findByRole('complementary', { name: 'Host teku-reth-1' });
+    await user.keyboard('{ArrowDown}');
+    expect(await screen.findByRole('complementary', { name: 'Host tooling-1' })).toBeInTheDocument();
+  });
+
   it('has no section chrome with the default group alone', async () => {
     const h = await createHarness({ mode: 'open' });
     renderWithApp(<HostsTab />, h);
     await screen.findByRole('table', { name: 'Hosts' });
 
     expect(screen.queryByRole('region')).not.toBeInTheDocument();
+  });
+});
+
+describe('HostsTab, controller modules', () => {
+  it('has no Attesting column without a network', async () => {
+    const h = await createHarness({ mode: 'open' });
+    renderWithApp(<HostsTab />, h, { network: false, teams: true });
+    const table = await screen.findByRole('table', { name: 'Hosts' });
+    await within(table).findByRole('columnheader', { name: /Kernel/ });
+
+    expect(columnNames(table)).not.toContain('Attesting');
+  });
+
+  it('names the owners of other containers only with teams', async () => {
+    for (const teams of [true, false]) {
+      const h = await createHarness({ mode: 'open' });
+      const rpc = h.controller.data.hosts.get('rpc-1');
+      const el = list(rpc?.containers).find(c => c.kind === 'el');
+      if (rpc && el)
+        rpc.containers = [...list(rpc.containers), { ...el, name: 'mev-boost', kind: 'mev', team: 'flashbots' }];
+      const { unmount } = renderWithApp(<HostsTab />, h, { network: true, teams });
+      const table = await screen.findByRole('table', { name: 'Hosts' });
+      await within(table).findByRole('columnheader', { name: /Kernel/ });
+
+      expect(within(rowOf(table, 'rpc-1')).queryAllByTitle(/^Owner: /)).toHaveLength(teams ? 1 : 0);
+      unmount();
+    }
   });
 });

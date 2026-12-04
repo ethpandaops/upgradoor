@@ -51,7 +51,7 @@ import { formatPercent, percentOf, plural } from '../lib/format';
 import { rolloutActionOf } from '../lib/hostActions';
 import { ROLLOUTS_PLACE } from '../lib/rolloutsView';
 import { approveIntent, armIntent, holdIntent, hostsIntent, scopeIntent } from '../lib/intents';
-import { clearsByItself, splitQueue, workKind, type StageOf } from '../lib/timeline';
+import { clearsByItself, splitQueue, startNote, workKind, type StageOf } from '../lib/timeline';
 import { groupFacts } from './HostGroupSection';
 import { clientOf } from './hostRows';
 
@@ -148,7 +148,10 @@ export function OverviewTab({
     if (lease) return `rolling ${lease.host} now`;
     const waiting = queue.filter(q => behind.includes(q.host)).sort((a, b) => a.position - b.position)[0];
     if (!waiting) return undefined;
-    return clearsByItself(waiting.wait) ? `starts by itself: ${waiting.reason}` : `waits: ${waiting.reason}`;
+    return (
+      startNote(waiting) ??
+      (clearsByItself(waiting) ? `starts by itself: ${waiting.reason}` : `waits: ${waiting.reason}`)
+    );
   };
 
   const pendingHosts = list(publicHosts.data?.hosts).filter(h => h.updatePending).length;
@@ -482,17 +485,15 @@ function BudgetTile({ plan, group }: { plan: Plan | undefined; group?: string })
     );
   }
 
-  const used = b.totalWeight > 0 ? (b.unavailableWeight / b.totalWeight) * 100 : 0;
-  const allowed = b.totalWeight > 0 ? (b.allowedWeight / b.totalWeight) * 100 : 0;
-  const over = b.unavailableWeight > b.allowedWeight + 1e-9;
+  const { used, allowed, over } = validatorShare(b);
 
   return (
     <Tile
       label={label}
       value={
         <>
-          {formatPercent(used)}
-          <span className="text-sm/6 font-normal text-muted"> of {formatPercent(allowed)} validators offline</span>
+          {used}
+          <span className="text-sm/6 font-normal text-muted"> of {allowed} validators offline</span>
         </>
       }
       tone={over ? 'danger' : undefined}
@@ -509,6 +510,16 @@ function BudgetTile({ plan, group }: { plan: Plan | undefined; group?: string })
   );
 }
 
+/** validatorShare is the budget's validators offline and the allowance, as shares of its validators. */
+function validatorShare(b: Budget): { used: string; allowed: string; over: boolean } {
+  const share = (w: number) => formatPercent(b.totalWeight > 0 ? (w / b.totalWeight) * 100 : 0);
+  return {
+    used: share(b.unavailableWeight),
+    allowed: share(b.allowedWeight),
+    over: b.unavailableWeight > b.allowedWeight + 1e-9,
+  };
+}
+
 /** OfflineNote says what the budget and the gate leave out for hosts marked known offline. */
 function OfflineNote({ budget }: { budget: Budget }) {
   const hosts = budget.offlineHosts ?? 0;
@@ -522,7 +533,8 @@ function OfflineNote({ budget }: { budget: Budget }) {
 
 /**
  * HostGroupsCard is one line per host group: its hosts, those with open needs, those kept busy, the leases
- * against its host limit, and what holds the whole group (a closed window, a pause, a group-wide busy check).
+ * against its host limit (with validators also those offline against the allowance), and what holds the
+ * whole group (a closed window, a pause, a group-wide busy check).
  */
 function HostGroupsCard({
   groups,
@@ -544,7 +556,9 @@ function HostGroupsCard({
             <Th>Hosts</Th>
             <Th title="Hosts with an open need">Needs</Th>
             <Th title="Hosts a busy check keeps from being disrupted">Busy</Th>
-            <Th title="Hosts with a lease, against the group's host limit">Leased</Th>
+            <Th title="Hosts with a lease, against the group's host limit; with validators, those offline against the allowance">
+              Leased
+            </Th>
             <Th>State</Th>
           </tr>
         </thead>
@@ -554,6 +568,7 @@ function HostGroupsCard({
             const needs = members.filter(h => list(h.needs).length > 0).length;
             const busy = members.filter(h => h.plan.busy).length;
             const facts = groupFacts(g, now).filter(f => f.tone !== 'neutral');
+            const validators = g.network && g.budget.totalWeight > 0 ? validatorShare(g.budget) : undefined;
 
             return (
               <tr key={g.name}>
@@ -563,6 +578,12 @@ function HostGroupsCard({
                 <Td className="tabular-nums">{busy}</Td>
                 <Td className="tabular-nums">
                   {g.budget.leasedHosts} / {g.budget.maxLeasedHosts}
+                  {validators && (
+                    <span className={validators.over ? 'text-danger' : 'text-muted'}>
+                      {' '}
+                      · {validators.used} of {validators.allowed} validators offline
+                    </span>
+                  )}
                 </Td>
                 <Td>
                   {facts.length === 0 ? (
@@ -692,7 +713,7 @@ function NextList({ entries, kindsOf }: { entries: readonly QueueEntry[]; kindsO
                 <WorkTag kind={workKind(kindsOf(q.host))} />
               </span>
               <span className="truncate text-xs/5 text-muted" title={q.reason}>
-                waits: {q.reason}
+                {startNote(q) ?? `waits: ${q.reason}`}
               </span>
             </span>
           </li>
@@ -795,8 +816,6 @@ function AttentionRow({
     case 'silent':
     case 'verb':
     case 'group-busy':
-    case 'busy':
-    case 'window':
       break;
   }
 

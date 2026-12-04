@@ -2,15 +2,38 @@
 // which queued hosts start without anybody acting.
 
 import { list, type NeedKind, type QueueEntry, type WaitKind } from '../api/types';
+import { timestamp } from './format';
 
 /** WorkKind is what a lease does to a host; the timeline colours by it. */
 type WorkKind = 'image' | 'packages' | 'action' | 'reboot';
 
-const AUTO_WAITS: ReadonlySet<WaitKind> = new Set(['budget', 'host-limit', 'pulls', 'order', 'pull']);
+const AUTO_WAITS: ReadonlySet<WaitKind> = new Set(['budget', 'host-limit', 'pulls', 'order', 'pull', 'window', 'busy']);
 
-/** clearsByItself: the host is served without anybody acting, as the rollout proceeds. */
-export function clearsByItself(wait: WaitKind): boolean {
-  return AUTO_WAITS.has(wait);
+/** UNKNOWN_BUSY starts the busy reason of a group whose group-scope check reporter is stale. */
+export const UNKNOWN_BUSY = 'state unknown';
+
+const BUSY_PREFIX = 'busy: ';
+const WINDOW_OPENS = 'outside window, opens ';
+
+/**
+ * clearsByItself: the host is served without anybody acting, as the rollout
+ * proceeds, its group's window opens or its busy checks clear. An unknown busy
+ * state needs the stale reporter back.
+ */
+export function clearsByItself(q: Pick<QueueEntry, 'wait' | 'reason'>): boolean {
+  if (q.wait === 'busy') return !q.reason.startsWith(BUSY_PREFIX + UNKNOWN_BUSY);
+  return AUTO_WAITS.has(q.wait);
+}
+
+/** startNote says when a host that waits for its group's window or for its busy checks starts; undefined otherwise. */
+export function startNote(q: Pick<QueueEntry, 'wait' | 'reason'>): string | undefined {
+  if (!clearsByItself(q)) return undefined;
+  if (q.wait === 'window') {
+    const opens = q.reason.startsWith(WINDOW_OPENS) ? q.reason.slice(WINDOW_OPENS.length) : '';
+    return opens ? `starts when the window opens at ${timestamp(opens)}` : 'starts when the window opens';
+  }
+  if (q.wait === 'busy') return `starts once it is idle · ${q.reason}`;
+  return undefined;
 }
 
 const NOBODY_WAITS: ReadonlySet<WaitKind> = new Set(['held', 'silent', 'busy', 'verb']);
@@ -48,9 +71,9 @@ export type StageOf = (rollout: string, host: string) => number | undefined;
  * from the rest. A host that waits for its place in a rollout's order is only
  * in the first group if nothing ahead of it in that rollout is stuck: behind
  * a broken host or a canary that waits for the gate or an approval it waits
- * as long as that host does. A host that is held, silent, busy or reports a
- * verb its agent does not allow holds nobody back: the scheduler does not make
- * anybody wait for it.
+ * as long as that host does. A host that is held, silent, of unknown busy
+ * state or reports a verb its agent does not allow holds nobody back: the
+ * scheduler does not make anybody wait for it.
  */
 export function splitQueue(
   queue: readonly QueueEntry[],
@@ -61,7 +84,7 @@ export function splitQueue(
   const stuck: QueueEntry[] = [];
 
   for (const q of [...queue].sort((a, b) => a.position - b.position)) {
-    if (!clearsByItself(q.wait)) {
+    if (!clearsByItself(q)) {
       stuck.push(q);
       continue;
     }

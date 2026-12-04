@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import type { HostGroupRow, HostGroupSettings } from '../api/types';
+import { windowClosed, type HostGroupRow, type HostGroupSettings } from '../api/types';
 import { Icon } from '../components/icons';
 import { Badge, cx, type Tone } from '../components/primitives';
 import { useSharedNow } from '../components/RelTime';
@@ -43,8 +43,7 @@ export function groupFacts(group: HostGroupRow, now: number): GroupFact[] {
 
   if (effective.grantWindow.spans?.length) {
     const next = group.windowNext;
-    // Between two plans the window opens by the clock.
-    if (group.windowOpen || (next !== undefined && Date.parse(next) <= now)) {
+    if (!windowClosed(group, now)) {
       facts.push({ label: 'window open', tone: 'success', title: 'The grant window is open' });
     } else {
       facts.push({

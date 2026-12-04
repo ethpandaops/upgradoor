@@ -1208,6 +1208,12 @@ export interface HostGroupRow extends HostGroupPlan {
   effective: HostGroupEffective;
 }
 
+/** windowClosed: the group has a grant window and it is closed at now; between two plans it opens by the clock. */
+export function windowClosed(group: HostGroupRow, now: number): boolean {
+  if (!group.effective.grantWindow.spans?.length || group.windowOpen) return false;
+  return group.windowNext === undefined || Date.parse(group.windowNext) > now;
+}
+
 /** The host groups of the stream: every group with hosts or settings of its own, by name. */
 export interface HostGroupRows {
   groups: List<HostGroupRow>;

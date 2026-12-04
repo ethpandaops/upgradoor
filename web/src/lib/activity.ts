@@ -13,6 +13,7 @@ import {
 } from '../api/types';
 import { GATE_APPROVAL_HINT, approvableAtGate } from './approvals';
 import { absoluteTime, pauseLabel } from './format';
+import { UNKNOWN_BUSY } from './timeline';
 
 type AttentionKind =
   | 'gate'
@@ -26,9 +27,7 @@ type AttentionKind =
   | 'incompatible'
   | 'silent'
   | 'verb'
-  | 'group-busy'
-  | 'busy'
-  | 'window';
+  | 'group-busy';
 
 export interface AttentionItem {
   /** Stable key for the list. */
@@ -49,13 +48,9 @@ function waitingHosts(n: number): string {
   return n === 1 ? '1 host waits' : `${n} hosts wait`;
 }
 
-/** UNKNOWN_BUSY starts the busy reason of a group whose group-scope check reporter is stale. */
-const UNKNOWN_BUSY = 'state unknown';
-
 /**
  * attentionItems groups everything that keeps hosts from being served until
- * the network recovers, a host group's window opens, a busy host is done or a
- * person acts: what is broken (a closed gate, a halted rollout) first, then
+ * the network recovers or a person acts: what is broken (a closed gate, a halted rollout) first, then
  * what merely waits. Without a network gate is undefined.
  */
 export function attentionItems(input: {
@@ -211,7 +206,7 @@ export function attentionItems(input: {
     });
   }
 
-  // Busy and window waits clear by themselves; an unknown busy state is told per host group.
+  // An unknown busy state is told per host group; known busy states clear by themselves.
   const groupOf = new Map(input.hosts.map(h => [h.name, h.group ?? '']));
   const label = (name: string) => name || input.fleet || 'default';
   const unknown = list(input.hostGroups).filter(g => g.busy?.startsWith(UNKNOWN_BUSY));
@@ -227,35 +222,6 @@ export function attentionItems(input: {
         `Busy ${g.busy ?? UNKNOWN_BUSY}: no host of the group is disrupted until it reports again` +
         (waiting.length > 0 ? `. ${waitingHosts(waiting.length)}.` : '.'),
       hosts: waiting,
-    });
-  }
-
-  const busy = hostsWaiting('busy').filter(h => !unknown.some(g => g.name === groupOf.get(h)));
-  if (busy.length > 0) {
-    items.push({
-      id: 'busy',
-      kind: 'busy',
-      tone: 'warning',
-      title: busy.length === 1 ? `${busy[0] as string} is busy` : `${busy.length} hosts are busy`,
-      detail: 'A busy check keeps the host from being disrupted; it is served once the check clears.',
-      hosts: busy,
-    });
-  }
-
-  const windows = new Map<string, string[]>();
-  for (const h of hostsWaiting('window')) {
-    const g = groupOf.get(h) ?? '';
-    windows.set(g, [...(windows.get(g) ?? []), h]);
-  }
-  for (const [g, hosts] of windows) {
-    const next = list(input.hostGroups).find(row => row.name === g)?.windowNext;
-    items.push({
-      id: `window/${g}`,
-      kind: 'window',
-      tone: 'warning',
-      title: `The grant window of ${label(g)} is closed`,
-      detail: `No new lease until it opens${next ? ` at ${absoluteTime(next)}` : ''}. ${waitingHosts(hosts.length)}.`,
-      hosts,
     });
   }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { list, type HostListing, type PublicImageRef } from '../api/types';
 import { useApp, useAuthState, usePrivateAccess } from '../appContext';
@@ -172,6 +172,17 @@ export function HostsTab() {
       setPages(prev => ({ ...prev, [to.group]: to.page }));
     };
   };
+
+  // A host opened by URL or from elsewhere unfolds its section once, so the drawer steps through it.
+  const unfoldedFor = useRef('');
+  useEffect(() => {
+    if (!openHost) unfoldedFor.current = '';
+    if (!stats.grouped || !openHost || unfoldedFor.current === openHost) return;
+    const sec = sections.find(s => s.rows.some(r => r.name === openHost));
+    if (!sec) return;
+    unfoldedFor.current = openHost;
+    setCollapsed(prev => (prev.has(sec.name) ? new Set([...prev].filter(n => n !== sec.name)) : prev));
+  }, [openHost, sections, stats.grouped, setCollapsed]);
 
   // The open host stays in view when the drawer steps through the list.
   useEffect(() => {

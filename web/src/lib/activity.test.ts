@@ -30,8 +30,7 @@ describe('attentionItems', () => {
     expect(items).toEqual([]);
   });
 
-  it('tells an unknown busy state per host group, and the busy hosts and closed windows', () => {
-    const opens = '2026-12-05T02:00:00Z';
+  it('tells an unknown busy state per host group, and leaves busy hosts and closed windows out', () => {
     const items = attentionItems({
       gate: gate(true),
       paused: false,
@@ -45,20 +44,17 @@ describe('attentionItems', () => {
       ],
       hostGroups: [
         { name: 'runners', busy: 'state unknown (r3 is stale)' } as HostGroupRow,
-        { name: 'bench', windowNext: opens } as HostGroupRow,
+        { name: 'bench', windowNext: '2026-12-05T02:00:00Z' } as HostGroupRow,
       ],
       fleet: 'devnet-1',
     });
 
     expect(items.map(i => [i.kind, i.title, i.hosts])).toEqual([
       ['group-busy', 'The busy state of runners is unknown', ['r1', 'r2']],
-      ['busy', 'd1 is busy', ['d1']],
-      ['window', 'The grant window of bench is closed', ['b1']],
     ]);
     expect(items[0]?.detail).toBe(
       'Busy state unknown (r3 is stale): no host of the group is disrupted until it reports again. 2 hosts wait.'
     );
-    expect(items[2]?.detail).toContain(opens.replace('Z', '.000Z'));
   });
 
   it('is empty when everything flows', () => {

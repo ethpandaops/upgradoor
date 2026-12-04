@@ -25,6 +25,15 @@ describe('LeasePage', () => {
     expect(h.userCalls().map(c => c.path)).toEqual([`/api/v1/public/leases/${verifying}`]);
   });
 
+  it('names no validators and no node step without a network', async () => {
+    const h = await createHarness({ mode: 'auth', loggedIn: false });
+    renderWithApp(<LeasePage id={verifying} />, h, { network: false, teams: true });
+
+    const card = await screen.findByRole('region', { name: `Lease ${verifying}` });
+    expect(card).not.toHaveTextContent('Validators');
+    expect(screen.getByRole('list', { name: 'Timeline' })).not.toHaveTextContent('Node back at head');
+  });
+
   it('says when a lease is unknown, and stops asking', async () => {
     fakeClock();
     const h = await createHarness({ mode: 'auth', loggedIn: false });

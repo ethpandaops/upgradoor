@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 
-import { list, type HostGroupRow, type HostListing } from '../api/types';
+import { list, windowClosed, type HostGroupRow, type HostListing } from '../api/types';
 import { useLive } from './Live';
 
 /** TargetGroups is what the host groups of an action's hosts say about it. */
@@ -31,14 +31,8 @@ export function targetGroups(
   if (groups.length > 1) return { several: groups.map(groupName).sort() };
 
   const row = groups.length === 1 ? rows.find(r => r.name === groups[0]) : undefined;
-  const next = row?.windowNext;
-  // Between two plans the window opens by the clock.
-  const closed =
-    row !== undefined &&
-    (row.effective.grantWindow.spans?.length ?? 0) > 0 &&
-    !row.windowOpen &&
-    !(next !== undefined && Date.parse(next) <= now);
-  return { several: [], closed: closed ? { group: groupName(row.name), next } : undefined };
+  const closed = row !== undefined && windowClosed(row, now);
+  return { several: [], closed: closed ? { group: groupName(row.name), next: row.windowNext } : undefined };
 }
 
 /** useTargetGroups is targetGroups over the stream. */

@@ -41,6 +41,7 @@ import {
 } from '../lib/approvals';
 import { useHashSub } from '../hooks/useHashTab';
 import { rolloutActionOf } from '../lib/hostActions';
+import { startNote } from '../lib/timeline';
 import {
   approveIntent,
   approveLeaseIntent,
@@ -594,7 +595,7 @@ function hostProgress(
           <span className="text-faint" title={QUEUE_PLACE_TITLE}>
             {queuePlace(q.position)}:
           </span>{' '}
-          {q.reason}
+          <span title={q.reason}>{startNote(q) ?? q.reason}</span>
         </span>
       );
     }

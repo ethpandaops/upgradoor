@@ -20,6 +20,7 @@ import {
   type Config,
   type EndLeaseRequest,
   type Gate,
+  type GrantWindow,
   type HoldRequest,
   type OfflineRequest,
   type HostDetail,
@@ -61,6 +62,7 @@ import {
   type Settings,
   type SettingsBody,
   type WaitKind,
+  type Weekday,
 } from '../api/types';
 import { WIRE_VERSION, without } from '../api/wire';
 import { actorKindOf, matchesFilter } from '../lib/auditCatalog';
@@ -85,7 +87,7 @@ import {
   type MockRollout,
 } from './fixture';
 import { ClientQueryError, clientHostsPage, clientIndex, groupPolicy, type ClientIndex } from './clients';
-import { MockHostActionError, seedHostActions, startHostAction } from './hostActions';
+import { MockHostActionError, seedHostActions, severalGroups, startHostAction } from './hostActions';
 import { OFF_SLOTS, capOutages, outageSpans, type Deviation } from './outages';
 import { publicLease } from './publicLease';
 import { MockSources } from './sources';
@@ -286,6 +288,25 @@ const isOpen = (l: Lease) => !['released', 'failed', 'expired'].includes(l.state
 /** succeeded: the rollout has served a member successfully (one is done through a lease, not as no worse). */
 function succeeded(r: MockRollout): boolean {
   return list(r.hosts).some(m => m.state === 'done' && Boolean(m.leaseId) && !m.noWorse);
+}
+
+const WEEKDAYS: readonly Weekday[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+/**
+ * windowNext is when the mock's grant window opens next: the mock keeps a window with spans closed until the next
+ * start of its first span. Undefined without spans: always open.
+ */
+function windowNext(w: GrantWindow, now: number): string | undefined {
+  const span = w.spans?.[0];
+  if (!span) return undefined;
+  const [hh = 0, mm = 0] = span.start.split(':').map(Number);
+  const midnight = Math.floor(now / 86_400_000) * 86_400_000;
+  for (let day = 0; day <= 7; day++) {
+    const at = midnight + day * 86_400_000 + (hh * 60 + mm) * 60_000;
+    const weekday = WEEKDAYS[new Date(at).getUTCDay()] as Weekday;
+    if (at > now && span.days.includes(weekday)) return new Date(at).toISOString().replace('.000Z', 'Z');
+  }
+  return undefined;
 }
 
 /**
@@ -1194,6 +1215,9 @@ export class MockController {
     const able = allowed.filter(r => !this.pullFailed(r, host));
     if (able.length === 0) return REASON_PULL;
 
+    const opens = windowNext(this.groupSettings(host.group ?? '').grantWindow, this.now());
+    if (opens !== undefined && !able.some(r => r.ignoreWindow)) return `outside window, opens ${opens}`;
+
     const ignoresBudget = able.some(r => r.ignoreBudget);
     // A closed gate holds back what nobody let pass; an approved rollout passes it one lease at a time.
     const passes = able.some(r => r.ignoreBudget || r.ignoreGate || (r.approved && budget.leasedHosts === 0));
@@ -1259,6 +1283,8 @@ export class MockController {
         return active[0]?.id;
       case 'budget':
         return active.find(r => !r.paused && !r.ignoreBudget)?.id;
+      case 'window':
+        return active.find(r => !r.paused && !r.ignoreWindow)?.id;
       default:
         return undefined;
     }
@@ -1358,7 +1384,7 @@ export class MockController {
 
   /**
    * hostGroupPlans are the plans of the host groups that have hosts. The default group has the fleet's budget;
-   * the others a host limit only, and no network. The mock's grant windows are always open.
+   * the others a host limit only, and no network. A grant window with spans is closed (see windowNext).
    */
   private hostGroupPlans(budget: Budget, hosts: Record<string, HostPlan>): Record<string, HostGroupPlan> {
     const out: Record<string, HostGroupPlan> = {};
@@ -1376,6 +1402,8 @@ export class MockController {
         network: name === '',
         windowOpen: true,
       });
+      const next = windowNext(set.grantWindow, this.now());
+      if (next !== undefined) Object.assign(group, { windowOpen: false, windowNext: next });
       group.hosts += 1;
 
       if (name !== '') {
@@ -2536,6 +2564,8 @@ export class MockController {
 
   private manual(verb: 'roll' | 'reboot', req: RollRequest): ActionResult {
     const selected = this.selectHosts(req);
+    const several = severalGroups(selected);
+    if (several) throw new HttpError(409, several);
     const rejected: Record<string, string> = {};
     const members: RolloutHost[] = [];
     const rolled: Need[] = [];

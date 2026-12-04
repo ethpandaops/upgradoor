@@ -492,7 +492,7 @@ describe('RolloutCard, host groups', () => {
       {
         host: 'bench-1',
         position: 1,
-        reason: 'grant window closed; opens sat 02:00 UTC',
+        reason: 'outside window, opens 2099-01-03T02:00:00Z',
         wait: 'window' as const,
         rollout: 'ro-1',
         rollouts: ['ro-1'],
@@ -512,12 +512,12 @@ describe('RolloutCard, host groups', () => {
     const card = screen.getByRole('article', { name: 'prysm cl' });
     expect(card).toHaveTextContent('group benchmark-ci');
     expect(within(card).getByText('bench-1').closest('tr')).toHaveTextContent(
-      'grant window closed; opens sat 02:00 UTC'
+      /starts when the window opens at 2099-01-0\d \d\d:\d\d:00/
     );
     await user.click(within(card).getByRole('button', { name: 'Ignore window…' }));
     const intent = intents[0];
     if (intent?.kind !== 'call') throw new Error('no call intent');
-    expect(intent.notes).toEqual(['Grant window: grant window closed; opens sat 02:00 UTC']);
+    expect(intent.notes).toEqual(['Grant window: outside window, opens 2099-01-03T02:00:00Z']);
     expect(intent.make(' urgent ')).toEqual({ action: 'ignore-window', body: { rollout: 'ro-1', reason: 'urgent' } });
   });
 

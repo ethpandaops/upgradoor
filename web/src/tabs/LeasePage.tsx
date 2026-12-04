@@ -37,7 +37,8 @@ const PHASE_TEXT: Record<Phase, string> = {
  * from a missed slot.
  */
 export function LeasePage({ id }: { id: string }) {
-  const { api } = useApp();
+  const { api, config } = useApp();
+  const network = config.modules.network;
   const [lease, setLease] = useState<PublicLease>();
   const [error, setError] = useState<unknown>();
   const [unknownId, setUnknownId] = useState<string>();
@@ -112,8 +113,12 @@ export function LeasePage({ id }: { id: string }) {
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm/6">
           <dt className="text-muted">Lease</dt>
           <dd className="font-mono text-xs/6">{id}</dd>
-          <dt className="text-muted">Validators</dt>
-          <dd>{validatorText(lease.validators)}</dd>
+          {network && (
+            <>
+              <dt className="text-muted">Validators</dt>
+              <dd>{validatorText(lease.validators)}</dd>
+            </>
+          )}
           <dt className="text-muted">Agent</dt>
           <dd>
             {lease.phase ? (
@@ -156,8 +161,10 @@ export function LeasePage({ id }: { id: string }) {
             pending={open ? undefined : lease.disrupted ? 'not recorded' : 'never'}
           />
           <Moment label="Agent done" at={lease.agentDoneAt} slot={lease.agentDoneSlot} />
-          <Moment label="Node back at head with peers" at={lease.syncedSince} />
-          {open && lease.readyAt && <Moment label="Ready if it stays at head" at={lease.readyAt} />}
+          {network && <Moment label="Node back at head with peers" at={lease.syncedSince} />}
+          {open && lease.readyAt && (
+            <Moment label={network ? 'Ready if it stays at head' : 'Ready if it stays healthy'} at={lease.readyAt} />
+          )}
           <Moment
             label={lease.state === 'released' ? 'Released' : open ? 'Ends' : `Ended (${lease.state})`}
             at={lease.endedAt}
