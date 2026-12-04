@@ -69,6 +69,7 @@ function placeOf(e: AuditEntry): { href: string; label: string; onClick?: () => 
         },
       };
     case 'settings':
+    case 'hostgroup':
       return { href: '#settings', label: 'Open the settings' };
     case 'sources':
       return { href: '#sources', label: 'Open the data sources' };

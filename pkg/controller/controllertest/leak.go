@@ -307,6 +307,10 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 				OK: false, Reasons: []string{"participation 88% < 90%"}, Network: health,
 			},
 			Budget: scheduler.Budget{TotalWeight: 200, AllowedWeight: 20, UnavailableWeight: 10},
+			HostGroups: map[string]scheduler.HostGroupPlan{"": {
+				Hosts: 3, Network: true,
+				Budget: scheduler.Budget{TotalWeight: 200, AllowedWeight: 20, UnavailableWeight: 10},
+			}},
 			Queue: []scheduler.QueueEntry{{
 				Host: "lighthouse-geth-1", Position: 1, Reason: SecretHoldReason,
 			}, {

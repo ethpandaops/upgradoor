@@ -239,6 +239,6 @@ func TestHostBusy(t *testing.T) {
 	assert.Equal(t, "job: build (on c1)", p.hosts["c3"].busy)
 	assert.Equal(t, "job: build (on c1)", p.hostGroups["ci"].busy)
 	assert.Empty(t, p.hosts["s1"].busy)
-	assert.Equal(t, "busy state unknown (s1 is stale)", p.hosts["s2"].busy)
+	assert.Equal(t, "state unknown (s1 is stale)", p.hosts["s2"].busy)
 	assert.Empty(t, p.hostGroups[""].busy)
 }

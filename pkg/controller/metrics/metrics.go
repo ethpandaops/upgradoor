@@ -5,6 +5,8 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,18 +16,27 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/scheduler"
 	"github.com/ethpandaops/upgradoor/pkg/controller/store"
+	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
-// collectTimeout bounds the store reads of one scrape.
-const collectTimeout = 10 * time.Second
+const (
+	// collectTimeout bounds the store reads of one scrape.
+	collectTimeout = 10 * time.Second
+	// maxHostGroupLabels bounds the host_group label values: the lexically
+	// first host groups keep their name, the rest are summed under
+	// otherHostGroup.
+	maxHostGroupLabels = 64
+	otherHostGroup     = "other"
+)
 
 // metrics are the controller's Prometheus metrics. Fleet state is read from
 // the store and the last plan at scrape time, so the numbers are never stale
 // and nothing has to be kept in step by hand.
 //
-// /metrics is unauthenticated. The series are fleet-wide; label values are
-// endpoint names, status codes and rollout states only: never a host name, a
-// package version, a kernel or an address.
+// /metrics is unauthenticated. Label values are endpoint names, status
+// codes, rollout states and host group names, the latter bounded by
+// maxHostGroupLabels: never a host name, a package version, a kernel or an
+// address.
 type metrics struct {
 	log  logrus.FieldLogger
 	opts Options
@@ -36,6 +47,7 @@ type metrics struct {
 	hosts               *prometheus.Desc
 	hostsStale          *prometheus.Desc
 	hostsRebootRequired *prometheus.Desc
+	hostsBusy           *prometheus.Desc
 	leasesOpen          *prometheus.Desc
 	rollouts            *prometheus.Desc
 	gateOK              *prometheus.Desc
@@ -67,10 +79,16 @@ type Options struct {
 	Scheduler scheduler.Service
 	// Gate is the network gate as the controller reports it.
 	Gate func() scheduler.Gate
-	Now  func() time.Time
+	// Network: a network is configured; without one the network series
+	// are left out.
+	Network bool
+	Now     func() time.Time
 }
 
 var _ Metrics = (*metrics)(nil)
+
+// groupLabel is the label of the series counted per host group.
+var groupLabel = []string{"host_group"}
 
 // New registers the controller's metrics with reg.
 func New(log logrus.FieldLogger, reg prometheus.Registerer, opts Options) (Metrics, error) {
@@ -89,16 +107,18 @@ func New(log logrus.FieldLogger, reg prometheus.Registerer, opts Options) (Metri
 			},
 		}, []string{"endpoint"}),
 		hosts: prometheus.NewDesc("upgradoor_hosts",
-			"Number of hosts known to the controller.", nil, nil),
+			"Number of hosts known to the controller.", groupLabel, nil),
 		hostsStale: prometheus.NewDesc("upgradoor_hosts_stale",
 			"Number of hosts whose agent has been silent for longer than hostStaleAfter.",
-			nil, nil),
+			groupLabel, nil),
 		hostsRebootRequired: prometheus.NewDesc("upgradoor_hosts_reboot_required",
-			"Number of hosts that report a required reboot.", nil, nil),
+			"Number of hosts that report a required reboot.", groupLabel, nil),
+		hostsBusy: prometheus.NewDesc("upgradoor_hosts_busy",
+			"Number of hosts with a busy check that is busy.", groupLabel, nil),
 		leasesOpen: prometheus.NewDesc("upgradoor_leases_open",
-			"Number of open leases.", nil, nil),
+			"Number of open leases.", groupLabel, nil),
 		rollouts: prometheus.NewDesc("upgradoor_rollouts",
-			"Number of open rollouts by state.", []string{"state"}, nil),
+			"Number of open rollouts by state.", []string{"host_group", "state"}, nil),
 		gateOK: prometheus.NewDesc("upgradoor_network_gate_ok",
 			"1 when the network gate allows new leases, 0 otherwise.", nil, nil),
 		participation: prometheus.NewDesc("upgradoor_network_participation_ratio",
@@ -106,9 +126,9 @@ func New(log logrus.FieldLogger, reg prometheus.Registerer, opts Options) (Metri
 		finalityLag: prometheus.NewDesc("upgradoor_network_finality_lag_epochs",
 			"Epochs between the current and the finalized epoch.", nil, nil),
 		budgetUnavailable: prometheus.NewDesc("upgradoor_budget_unavailable_weight",
-			"Validator weight that is unavailable or held by a lease.", nil, nil),
+			"Validator weight that is unavailable or held by a lease.", groupLabel, nil),
 		budgetAllowed: prometheus.NewDesc("upgradoor_budget_allowed_weight",
-			"Validator weight that may be unavailable at once.", nil, nil),
+			"Validator weight that may be unavailable at once.", groupLabel, nil),
 	}
 
 	if err := reg.Register(m.agentRequests); err != nil {
@@ -139,7 +159,7 @@ func (m *metrics) AgentAnswered(endpoint string, took time.Duration) {
 // Describe implements prometheus.Collector.
 func (m *metrics) Describe(ch chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
-		m.hosts, m.hostsStale, m.hostsRebootRequired, m.leasesOpen, m.rollouts,
+		m.hosts, m.hostsStale, m.hostsRebootRequired, m.hostsBusy, m.leasesOpen, m.rollouts,
 		m.gateOK, m.participation, m.finalityLag, m.budgetUnavailable, m.budgetAllowed,
 	} {
 		ch <- desc
@@ -152,16 +172,36 @@ func (m *metrics) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
 	defer cancel()
 
-	plan := m.opts.Scheduler.Plan()
-
-	m.collectNetwork(ch, plan)
-
-	if err := m.collectHosts(ctx, ch); err != nil {
-		m.log.WithError(err).Warn("Cannot collect host metrics")
+	if m.opts.Network {
+		m.collectNetwork(ch)
 	}
 
-	if err := m.collectRollouts(ctx, ch); err != nil {
-		m.log.WithError(err).Warn("Cannot collect rollout metrics")
+	plan := m.opts.Scheduler.Plan()
+
+	hosts, hostsErr := m.opts.Store.ListHosts(ctx)
+	if hostsErr != nil {
+		m.log.WithError(hostsErr).Warn("Cannot collect host metrics")
+	}
+
+	leases, rollouts, rolloutsErr := m.listOpen(ctx)
+	if rolloutsErr != nil {
+		m.log.WithError(rolloutsErr).Warn("Cannot collect rollout metrics")
+	}
+
+	labels := hostGroupLabels(plan, hosts, rollouts)
+
+	if plan != nil {
+		m.collectBudget(ch, plan, labels)
+	}
+
+	if hostsErr == nil {
+		if err := m.collectHosts(ctx, ch, hosts, labels); err != nil {
+			m.log.WithError(err).Warn("Cannot collect host metrics")
+		}
+	}
+
+	if hostsErr == nil && rolloutsErr == nil {
+		m.collectRollouts(ch, hosts, leases, rollouts, labels)
 	}
 }
 
@@ -169,7 +209,53 @@ func gauge(ch chan<- prometheus.Metric, desc *prometheus.Desc, value float64, la
 	ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
 }
 
-func (m *metrics) collectNetwork(ch chan<- prometheus.Metric, plan *scheduler.Plan) {
+// hostGroupLabels maps the default group and every host group of the plan,
+// the hosts and the rollouts to its host_group label value.
+func hostGroupLabels(
+	plan *scheduler.Plan, hosts []*fleet.Host, rollouts []*fleet.Rollout,
+) map[string]string {
+	names := map[string]string{"": ""}
+
+	if plan != nil {
+		for name := range plan.HostGroups {
+			names[name] = name
+		}
+	}
+
+	for _, host := range hosts {
+		names[host.Group] = host.Group
+	}
+
+	for _, rollout := range rollouts {
+		names[rollout.HostGroup] = rollout.HostGroup
+	}
+
+	for i, name := range slices.Sorted(maps.Keys(names)) {
+		if i >= maxHostGroupLabels {
+			names[name] = otherHostGroup
+		}
+	}
+
+	return names
+}
+
+// zeroCounts is a count of zero for every host_group label value.
+func zeroCounts(labels map[string]string) map[string]float64 {
+	counts := make(map[string]float64, min(len(labels), maxHostGroupLabels+1))
+	for _, label := range labels {
+		counts[label] = 0
+	}
+
+	return counts
+}
+
+func gauges(ch chan<- prometheus.Metric, desc *prometheus.Desc, counts map[string]float64) {
+	for label, n := range counts {
+		gauge(ch, desc, n, label)
+	}
+}
+
+func (m *metrics) collectNetwork(ch chan<- prometheus.Metric) {
 	gate := m.opts.Gate()
 
 	ok := 0.0
@@ -180,71 +266,115 @@ func (m *metrics) collectNetwork(ch chan<- prometheus.Metric, plan *scheduler.Pl
 	gauge(ch, m.gateOK, ok)
 	gauge(ch, m.participation, gate.Network.Participation())
 	gauge(ch, m.finalityLag, float64(gate.Network.FinalityLagEpochs))
-
-	if plan != nil {
-		gauge(ch, m.budgetUnavailable, float64(plan.Budget.UnavailableWeight))
-		gauge(ch, m.budgetAllowed, plan.Budget.AllowedWeight)
-	}
 }
 
-func (m *metrics) collectHosts(ctx context.Context, ch chan<- prometheus.Metric) error {
-	hosts, err := m.opts.Store.ListHosts(ctx)
-	if err != nil {
-		return fmt.Errorf("list hosts: %w", err)
+func (m *metrics) collectBudget(
+	ch chan<- prometheus.Metric, plan *scheduler.Plan, labels map[string]string,
+) {
+	unavailable := make(map[string]float64, len(plan.HostGroups))
+	allowed := make(map[string]float64, len(plan.HostGroups))
+
+	for name, group := range plan.HostGroups {
+		unavailable[labels[name]] += float64(group.Budget.UnavailableWeight)
+		allowed[labels[name]] += group.Budget.AllowedWeight
 	}
 
+	gauges(ch, m.budgetUnavailable, unavailable)
+	gauges(ch, m.budgetAllowed, allowed)
+}
+
+func (m *metrics) collectHosts(
+	ctx context.Context, ch chan<- prometheus.Metric, hosts []*fleet.Host, labels map[string]string,
+) error {
 	settings, err := m.opts.Scheduler.Settings(ctx)
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
 
 	now := m.opts.Now()
-	stale, reboot := 0, 0
+	total, stale, reboot, busy := zeroCounts(labels), zeroCounts(labels), zeroCounts(labels),
+		zeroCounts(labels)
 
 	for _, host := range hosts {
+		label := labels[host.Group]
+		total[label]++
+
 		if host.Stale(now, settings.HostStaleAfter.Std()) {
-			stale++
+			stale[label]++
 		}
 
-		if host.Status != nil && host.Status.OS.RebootRequired {
-			reboot++
+		if host.Status == nil {
+			continue
+		}
+
+		if host.Status.OS.RebootRequired {
+			reboot[label]++
+		}
+
+		if slices.ContainsFunc(host.Status.Busy, func(b protocol.BusyState) bool { return b.Busy }) {
+			busy[label]++
 		}
 	}
 
-	gauge(ch, m.hosts, float64(len(hosts)))
-	gauge(ch, m.hostsStale, float64(stale))
-	gauge(ch, m.hostsRebootRequired, float64(reboot))
+	gauges(ch, m.hosts, total)
+	gauges(ch, m.hostsStale, stale)
+	gauges(ch, m.hostsRebootRequired, reboot)
+	gauges(ch, m.hostsBusy, busy)
 
 	return nil
 }
 
-func (m *metrics) collectRollouts(ctx context.Context, ch chan<- prometheus.Metric) error {
+// listOpen lists the open leases and rollouts. Closed ones accumulate
+// without bound, so only open ones are counted.
+func (m *metrics) listOpen(ctx context.Context) ([]*fleet.Lease, []*fleet.Rollout, error) {
 	leases, err := m.opts.Store.ListLeases(ctx, store.LeaseFilter{OpenOnly: true})
 	if err != nil {
-		return fmt.Errorf("list leases: %w", err)
+		return nil, nil, fmt.Errorf("list leases: %w", err)
 	}
-
-	gauge(ch, m.leasesOpen, float64(len(leases)))
 
 	rollouts, err := m.opts.Store.ListRollouts(ctx, store.RolloutFilter{OpenOnly: true})
 	if err != nil {
-		return fmt.Errorf("list rollouts: %w", err)
+		return nil, nil, fmt.Errorf("list rollouts: %w", err)
 	}
 
-	// Closed rollouts accumulate without bound, so only open ones are
-	// counted. Both open states are always present.
-	counts := map[fleet.RolloutState]int{
-		fleet.RolloutActive: 0,
-		fleet.RolloutHalted: 0,
+	return leases, rollouts, nil
+}
+
+func (m *metrics) collectRollouts(
+	ch chan<- prometheus.Metric, hosts []*fleet.Host, leases []*fleet.Lease,
+	rollouts []*fleet.Rollout, labels map[string]string,
+) {
+	groups := make(map[string]string, len(hosts))
+	for _, host := range hosts {
+		groups[host.Name] = host.Group
+	}
+
+	open := zeroCounts(labels)
+
+	for _, lease := range leases {
+		// A lease of a host that is not listed counts in the default group.
+		open[labels[groups[lease.Host]]]++
+	}
+
+	gauges(ch, m.leasesOpen, open)
+
+	// Both open states are always present for every host group.
+	counts := map[fleet.RolloutState]map[string]float64{
+		fleet.RolloutActive: zeroCounts(labels),
+		fleet.RolloutHalted: zeroCounts(labels),
 	}
 
 	for _, rollout := range rollouts {
-		counts[rollout.State]++
+		if counts[rollout.State] == nil {
+			counts[rollout.State] = zeroCounts(labels)
+		}
+
+		counts[rollout.State][labels[rollout.HostGroup]]++
 	}
 
-	for state, n := range counts {
-		gauge(ch, m.rollouts, float64(n), string(state))
+	for state, byGroup := range counts {
+		for label, n := range byGroup {
+			gauge(ch, m.rollouts, n, label, string(state))
+		}
 	}
-
-	return nil
 }

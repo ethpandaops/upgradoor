@@ -217,8 +217,10 @@ func auditTimeBounds(ctx context.Context, tx *sql.Tx, from, to time.Time) (after
 type auditActions struct {
 	actions []string
 	prefix  string
-	// targetSettings: the filter is the target "settings" instead.
+	// targetSettings: the filter is the target "settings" instead; with
+	// hostGroups, or a target of a host group's settings.
 	targetSettings bool
+	hostGroups     bool
 	// dense: the scheduler records some of the actions on its own.
 	dense bool
 }
@@ -229,7 +231,7 @@ func auditActionFilters(f *AuditFilter) []auditActions {
 
 	if f.Group != "" {
 		if f.Group == fleet.AuditGroupSettings {
-			out = append(out, auditActions{targetSettings: true})
+			out = append(out, auditActions{targetSettings: true, hostGroups: true})
 		} else {
 			actions, dense := fleet.AuditGroupActions(f.Group)
 			out = append(out, auditActions{actions: actions, dense: dense})
@@ -338,6 +340,9 @@ func auditQuery(f *AuditFilter, limit int, after, before int64) (query string, a
 
 	for _, a := range actions {
 		switch {
+		case a.targetSettings && a.hostGroups:
+			cond.add(`(target = ? OR (target >= ? AND target < ?))`, fleet.AuditTargetSettings,
+				fleet.AuditTargetHostGroupPrefix, fleet.AuditTargetHostGroupPrefix+"\U0010FFFF")
 		case a.targetSettings:
 			cond.add(`target = ?`, fleet.AuditTargetSettings)
 		case a.prefix != "":

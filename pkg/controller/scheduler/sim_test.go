@@ -273,14 +273,18 @@ func newSim(seed uint64) (*sim, error) {
 	}
 
 	// From the seed: one to three host groups, the hosts dealt round-robin;
-	// g2 is not bound to the network, g1 has a host limit of its own.
+	// g2 is not bound to the network, g1 has a host limit of its own, and
+	// every other seed runs g2 without canary.
 	groups := simHostGroups[:1+(seed/19)%3]
 	for i, a := range s.world.agents {
 		a.group = groups[i%len(groups)]
 	}
 
 	leased := []float64{50, 100}[(seed/23)%2]
-	s.store.hostGroups = map[string]fleet.HostGroupSettings{"g1": {MaxLeasedPercent: &leased}}
+	canary := (seed/29)%2 == 0
+	s.store.hostGroups = map[string]fleet.HostGroupSettings{
+		"g1": {MaxLeasedPercent: &leased}, "g2": {Canary: &canary},
+	}
 
 	if err := s.boot(s.store); err != nil {
 		return nil, err
@@ -3350,6 +3354,7 @@ func (w *simWorld) onTarget(a *simAgent) error {
 //     host.
 // 10. While the gate is open, a lease granted in a rollout that has a canary
 //     and no success yet goes to the canary or to a host in the repair stage.
+//     A rollout of a host group without canary has none.
 //  4. No such grant while the world's gate is closed, with one exception:
 //     the gate is closed for participation or finality (not for want of
 //     data), none of the host's validators attests and nothing is leased.
@@ -4097,17 +4102,19 @@ func oracleWholeGroups(h *simHostFact, l *fleet.Lease) error {
 // halted, not paused and approved where its policy asks for that, and the
 // host is its member under this lease. While the gate is open (its one
 // exception skips the order), the host does not wait for the canary
-// (invariant 10).
+// (invariant 10). The policy and the canary are those of the rollout's host
+// group.
 func (o *oracle) checkRollout(f *simFacts, r *fleet.Rollout, l *fleet.Lease, gateOpen bool) error {
+	set := f.hostGroupSettings(r.HostGroup)
 	policy := fleet.PolicyAuto
 
 	switch r.Kind {
 	case fleet.RolloutGroup:
-		policy, _ = f.settings.ImagePolicy(r.Team, r.ContainerKind)
+		policy, _ = set.ImagePolicy(r.Team, r.ContainerKind)
 	case fleet.RolloutPackages:
-		policy = f.settings.PolicyPackages
+		policy = set.PolicyPackages
 	case fleet.RolloutReboot:
-		policy = f.settings.PolicyReboot
+		policy = set.PolicyReboot
 	default:
 	}
 
@@ -4124,6 +4131,8 @@ func (o *oracle) checkRollout(f *simFacts, r *fleet.Rollout, l *fleet.Lease, gat
 		return errors.New("the policy is manual and nobody approved the rollout")
 	case m == nil || m.State != fleet.HostLeased || m.LeaseID != l.ID:
 		return errors.New("the host is not a member leased by this lease")
+	case !set.Canary && r.Canary != "":
+		return fmt.Errorf("the host group has no canary, the rollout has %s", r.Canary)
 	case gateOpen && r.Canary != "" && r.Canary != l.Host && !oracleSucceeded(r) && m.Stage != fleet.StageRepair:
 		return fmt.Errorf("the host waits for the canary %s", r.Canary)
 	default:

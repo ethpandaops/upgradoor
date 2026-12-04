@@ -697,6 +697,8 @@ export interface LeaseBaseline {
   unready?: string;
   /** The component the unreadiness starts at: el, cl, a probed kind or vc; empty when none. */
   root?: ContainerKind;
+  /** The health checks that were not healthy. */
+  failingChecks?: string[];
 }
 
 /** fleet.Lease */

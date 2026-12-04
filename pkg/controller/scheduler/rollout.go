@@ -296,12 +296,14 @@ func (p *pass) drop(r *fleet.Rollout) {
 // and is still open, when the setting of the kind it serves asks for it. It
 // is the pause a person sets (Rollout.Paused), with a reason of its own, and a
 // person's resume lifts it. A rollout has one first success, so it is paused
-// once; a forced rollout has no canary, and one that a person paused already
-// stays as it is.
+// once; a forced rollout and one of a host group without canary have no
+// canary, and one that a person paused already stays as it is.
 func (p *pass) pauseAfterCanary(r *fleet.Rollout) {
 	l := p.first[r.ID]
-	if l == nil || r.Force || r.Paused || r.State.Terminal() ||
-		(!r.PauseAfterCanary && !p.set.PauseAfterCanaryFor(p.servedKind(r))) {
+	set := p.rolloutSettings(r)
+
+	if l == nil || r.Force || r.Paused || r.State.Terminal() || !set.Canary ||
+		(!r.PauseAfterCanary && !set.PauseAfterCanaryFor(p.servedKind(r))) {
 		return
 	}
 
@@ -723,15 +725,18 @@ func (p *pass) stages(r *fleet.Rollout) {
 // from the rollout with its need) is replaced by the next candidate.
 // There is no new canary in a forced rollout, in a rollout with a single
 // member, after the first success, and while a member whose host is broken is
-// still to be served. A host that is broken is never chosen.
+// still to be served. A host that is broken is never chosen. A rollout of a
+// host group without canary has none at all.
 func (p *pass) pickCanary(r *fleet.Rollout) {
-	if c := p.member(r, r.Canary); c != nil && !r.Force && p.keepsCanary(r, c) {
+	canary := p.rolloutSettings(r).Canary
+
+	if c := p.member(r, r.Canary); c != nil && !r.Force && canary && p.keepsCanary(r, c) {
 		return
 	}
 
 	r.Canary = ""
 
-	if r.Force || p.succeeded(r) || p.brokenAwaited(r) != nil {
+	if r.Force || !canary || p.succeeded(r) || p.brokenAwaited(r) != nil {
 		return
 	}
 

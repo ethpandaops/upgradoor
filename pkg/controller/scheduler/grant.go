@@ -409,7 +409,7 @@ func (p *pass) policyVerdict(r *fleet.Rollout) verdict {
 		// A rollout that is halted says so, paused or not: the failure is what
 		// a person must look at first. Its pause shows once it is retried.
 		return verdict{rank: rankRolloutPaused, reason: cmpOr(r.PauseReason, reasonRolloutPaused)}
-	case p.set.RolloutPolicy(r) == fleet.PolicyManual && !r.Approved:
+	case p.rolloutSettings(r).RolloutPolicy(r) == fleet.PolicyManual && !r.Approved:
 		return verdict{rank: rankApproval, reason: reasonApproval}
 	case r.State != fleet.RolloutActive:
 		return verdict{rank: rankHalted, reason: reasonHaltedPrefix + r.Reason}

@@ -1179,7 +1179,7 @@
    ]
   },
   "t": 1794657600,
-  "v": "f07c20f979de"
+  "v": "16b6bcee74c6"
  },
  "user": {
   "a": {
@@ -2430,7 +2430,7 @@
    ]
   },
   "t": 1794657600,
-  "v": "f07c20f979de"
+  "v": "16b6bcee74c6"
  },
  "patch": {
   "c": {
@@ -2978,7 +2978,7 @@
   {
    "action": "hostgroup.settings.update",
    "group": "settings",
-   "target": "settings"
+   "target": "hostgroup"
   },
   {
    "action": "sources.validator-ranges.refresh",

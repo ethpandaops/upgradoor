@@ -61,6 +61,17 @@ type Service interface {
 	PatchSettings(
 		ctx context.Context, actor string, apply func(settings *fleet.Settings) error,
 	) (settings fleet.Settings, changed bool, err error)
+	// HostGroupSettings returns the stored settings layers of the named host
+	// groups.
+	HostGroupSettings(ctx context.Context) (map[string]fleet.HostGroupSettings, error)
+	// PatchHostGroupSettings changes the settings layer of a named host group
+	// like PatchSettings: apply is given a copy of the stored layer, the
+	// result is validated over the global settings, stored and audited with
+	// before and after. The default group has no layer and is refused; a
+	// group need not have hosts.
+	PatchHostGroupSettings(
+		ctx context.Context, actor, hostGroup string, apply func(gs *fleet.HostGroupSettings) error,
+	) error
 
 	// Roll requests a manual image roll.
 	Roll(ctx context.Context, actor string, req RollRequest) (*ActionResult, error)
@@ -105,6 +116,9 @@ type Service interface {
 	Abort(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
 	// IgnoreGate lets one rollout's leases pass a closed network gate.
 	IgnoreGate(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
+	// IgnoreWindow lets one rollout's leases pass its host group's closed
+	// grant window.
+	IgnoreWindow(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
 	// IgnoreBudget lets one rollout's leases pass the budget and a closed
 	// network gate.
 	IgnoreBudget(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
@@ -152,8 +166,10 @@ type RollRequest struct {
 	IgnoreBudget bool `json:"ignoreBudget"`
 	// IgnoreGate passes a closed network gate; budget, host limit and order
 	// still apply. Audited.
-	IgnoreGate bool   `json:"ignoreGate"`
-	Reason     string `json:"reason"`
+	IgnoreGate bool `json:"ignoreGate"`
+	// IgnoreWindow passes the host group's closed grant window. Audited.
+	IgnoreWindow bool   `json:"ignoreWindow"`
+	Reason       string `json:"reason"`
 }
 
 // RebootRequest is the body of POST /api/v1/actions/reboot.
@@ -164,6 +180,7 @@ type RebootRequest struct {
 	Force        bool     `json:"force"`
 	IgnoreBudget bool     `json:"ignoreBudget"`
 	IgnoreGate   bool     `json:"ignoreGate"`
+	IgnoreWindow bool     `json:"ignoreWindow"`
 	Reason       string   `json:"reason"`
 }
 
@@ -281,9 +298,9 @@ type ClientPolicyRequest struct {
 	Reason string       `json:"reason"`
 }
 
-// ScopeRequest is the body of pause, resume, abort, ignore-gate and
-// ignore-budget. An empty Rollout means the global scope (pause and resume
-// only).
+// ScopeRequest is the body of pause, resume, abort, ignore-gate,
+// ignore-budget and ignore-window. An empty Rollout means the global scope
+// (pause and resume only).
 type ScopeRequest struct {
 	Rollout string `json:"rollout"`
 	Reason  string `json:"reason"`

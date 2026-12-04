@@ -2220,3 +2220,101 @@ func TestForcedReleaseDoesNotCharge(t *testing.T) {
 	assert.Nil(t, b.get("t1").Unproven)
 	assert.Equal(t, []string{"t2"}, b.leasedHosts())
 }
+
+// A host of a host group that is not bound to the network is ready after its
+// group's readyStableFor of healthy checks, its validators aside; a failing
+// check keeps it from ready until its group's readinessTimeout fails the
+// lease.
+func TestUnboundHostGroupReadiness(t *testing.T) {
+	setup := func(t *testing.T) *worldBuilder {
+		t.Helper()
+
+		b := newWorldBuilder(t)
+		stable, timeout := fleet.Duration(3*time.Minute), fleet.Duration(10*time.Minute)
+		b.w.NetworkBinds = func(hostGroup string) bool { return hostGroup == "" }
+		b.w.HostGroupSettings = map[string]fleet.HostGroupSettings{
+			"ci": {ReadyStableFor: &stable, ReadinessTimeout: &timeout},
+		}
+		b.liveOverride["a"] = 0
+		b.host("a", 10).Group = "ci"
+		b.get("a").Status.Checks = []protocol.CheckResult{{Name: "runner", Healthy: true}}
+		b.wants("a", packagesNeed("2.0"))
+		b.step()
+		require.Equal(t, []string{"a"}, b.leasedHosts())
+		b.finish("a")
+		b.step()
+		require.Equal(t, fleet.LeaseVerifying, b.lease("a").State)
+
+		return b
+	}
+
+	t.Run("healthy", func(t *testing.T) {
+		b := setup(t)
+		b.advance(5 * time.Second)
+		b.step()
+		b.advance(2 * time.Minute)
+		b.step()
+		require.NotNil(t, b.lease("a"))
+		assert.Equal(t, "no node probe configured, waiting 3m0s", b.lease("a").Readiness)
+
+		b.advance(time.Minute)
+
+		out := b.step()
+		require.Nil(t, b.lease("a"))
+		assert.Equal(t, "ready: no node probe configured", releasedReadiness(t, out))
+	})
+
+	t.Run("failing check", func(t *testing.T) {
+		b := setup(t)
+		b.get("a").Status.Checks = []protocol.CheckResult{
+			{Name: "disk", Healthy: true}, {Name: "runner", Error: "service down"}, {Name: "x", Error: "later"},
+		}
+		b.advance(5 * time.Second)
+		b.step()
+		require.NotNil(t, b.lease("a"))
+		assert.Equal(t, "check runner: service down", b.lease("a").Readiness)
+
+		b.advance(10 * time.Minute)
+
+		out := b.step()
+		require.Nil(t, b.lease("a"))
+		assert.Equal(t, "not ready after 10m0s: check runner: service down", out.Leases[0].Error)
+	})
+}
+
+// minPeers is counted within a host group: two nodes of a small group need
+// one peer next to a big group whose nodes need three.
+func TestMinPeersPerHostGroup(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.w.Settings.ReadyStableFor = 0
+	b.host("a", 0).Group = "small"
+	b.host("small1", 0).Group = "small"
+	b.host("big", 0)
+
+	for i := range 6 {
+		b.host(fmt.Sprintf("big%d", i), 0).Status.Node = nodeWith(9, 9)
+	}
+
+	b.get("small1").Status.Node = nodeWith(9, 9)
+
+	for _, name := range []string{"a", "big"} {
+		b.get(name).Status.Node = nodeWith(9, 9)
+		b.wants(name, packagesNeed("2.0"))
+	}
+
+	b.step()
+	require.Equal(t, []string{"a", "big"}, b.leasedHosts())
+
+	for _, name := range []string{"a", "big"} {
+		b.finish(name)
+		b.get(name).Status.Node = nodeWith(1, 1)
+	}
+
+	b.step()
+	b.advance(5 * time.Second)
+	b.step()
+
+	assert.Nil(t, b.lease("a"), "released with one peer")
+	require.NotNil(t, b.lease("big"))
+	assert.Equal(t, "waiting for peers: EL has 1 of 3", b.lease("big").Readiness)
+}

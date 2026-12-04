@@ -2,6 +2,8 @@ package controllertest
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -35,6 +37,8 @@ type Scheduler struct {
 
 	CurrentPlan     *scheduler.Plan
 	CurrentSettings fleet.Settings
+	// HostGroupLayers are the settings layers of the named host groups.
+	HostGroupLayers map[string]fleet.HostGroupSettings
 	Assignments     map[string]*scheduler.Assignment
 	Calls           []Call
 	Nudges          int
@@ -125,6 +129,74 @@ func (f *Scheduler) PatchSettings(
 	f.CurrentSettings = next
 
 	return next, true, nil
+}
+
+// HostGroupSettingsPatch is the Req of a recorded PatchHostGroupSettings.
+type HostGroupSettingsPatch struct {
+	HostGroup string
+	Settings  fleet.HostGroupSettings
+}
+
+func (f *Scheduler) HostGroupSettings(context.Context) (map[string]fleet.HostGroupSettings, error) {
+	f.Lock()
+	defer f.Unlock()
+
+	if f.SettingsErr != nil {
+		return nil, f.SettingsErr
+	}
+
+	out := make(map[string]fleet.HostGroupSettings, len(f.HostGroupLayers))
+	for name, gs := range f.HostGroupLayers {
+		out[name] = gs.Clone()
+	}
+
+	return out, nil
+}
+
+func (f *Scheduler) PatchHostGroupSettings(
+	ctx context.Context, actor, hostGroup string, apply func(*fleet.HostGroupSettings) error,
+) error {
+	f.Lock()
+	defer f.Unlock()
+
+	if f.SettingsErr != nil {
+		return f.SettingsErr
+	}
+
+	if hostGroup == "" {
+		return fmt.Errorf("%w: the default group has no settings of its own", scheduler.ErrInvalidAction)
+	}
+
+	current := f.HostGroupLayers[hostGroup]
+	next := current.Clone()
+
+	if err := apply(&next); err != nil {
+		return err
+	}
+
+	if reflect.DeepEqual(next, current.Clone()) {
+		return nil
+	}
+
+	f.Calls = append(f.Calls, Call{
+		Name: "hostgroup-settings", Actor: actor, Req: HostGroupSettingsPatch{hostGroup, next}, Auth: AuthOf(ctx),
+	})
+
+	if f.ActionErr != nil {
+		return f.ActionErr
+	}
+
+	if f.HostGroupLayers == nil {
+		f.HostGroupLayers = make(map[string]fleet.HostGroupSettings, 1)
+	}
+
+	if next.Empty() {
+		delete(f.HostGroupLayers, hostGroup)
+	} else {
+		f.HostGroupLayers[hostGroup] = next
+	}
+
+	return nil
 }
 
 func (f *Scheduler) record(ctx context.Context, name, actor string, req any) (*scheduler.ActionResult, error) {
@@ -260,6 +332,12 @@ func (f *Scheduler) IgnoreGate(ctx context.Context, actor string, req scheduler.
 	*scheduler.ActionResult, error,
 ) {
 	return f.record(ctx, "ignore-gate", actor, req)
+}
+
+func (f *Scheduler) IgnoreWindow(ctx context.Context, actor string, req scheduler.ScopeRequest) (
+	*scheduler.ActionResult, error,
+) {
+	return f.record(ctx, "ignore-window", actor, req)
 }
 
 func (f *Scheduler) IgnoreBudget(ctx context.Context, actor string, req scheduler.ScopeRequest) (

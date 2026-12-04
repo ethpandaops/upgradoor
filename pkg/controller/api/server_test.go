@@ -300,17 +300,17 @@ func TestMetrics(t *testing.T) {
 	body := rec.Body.String()
 
 	for _, line := range []string{
-		"upgradoor_hosts 3",
-		"upgradoor_hosts_stale 1",
-		"upgradoor_hosts_reboot_required 2",
-		"upgradoor_leases_open 1",
-		`upgradoor_rollouts{state="active"} 2`,
-		`upgradoor_rollouts{state="halted"} 0`,
+		`upgradoor_hosts{host_group=""} 3`,
+		`upgradoor_hosts_stale{host_group=""} 1`,
+		`upgradoor_hosts_reboot_required{host_group=""} 2`,
+		`upgradoor_leases_open{host_group=""} 1`,
+		`upgradoor_rollouts{host_group="",state="active"} 2`,
+		`upgradoor_rollouts{host_group="",state="halted"} 0`,
 		"upgradoor_network_gate_ok 0",
 		"upgradoor_network_participation_ratio 0.95",
 		"upgradoor_network_finality_lag_epochs 2",
-		"upgradoor_budget_unavailable_weight 10",
-		"upgradoor_budget_allowed_weight 20",
+		`upgradoor_budget_unavailable_weight{host_group=""} 10`,
+		`upgradoor_budget_allowed_weight{host_group=""} 20`,
 		`upgradoor_agent_requests_total{code="200",endpoint="sync"} 1`,
 		`upgradoor_agent_requests_total{code="401",endpoint="sync"} 1`,
 		`upgradoor_agent_requests_total{code="400",endpoint="inventory"} 1`,
@@ -340,7 +340,7 @@ func TestMetricsBeforeFirstPlanAndOnStoreError(t *testing.T) {
 	h.beacon.Network = fleet.NetworkHealth{FinalityLagEpochs: 4, Tracked: 10, Live: 5}
 
 	body := h.get("/metrics").Body.String()
-	assert.Contains(t, body, "upgradoor_hosts 0\n")
+	assert.Contains(t, body, `upgradoor_hosts{host_group=""} 0`+"\n")
 	assert.Contains(t, body, "upgradoor_network_gate_ok 0\n")
 	assert.Contains(t, body, "upgradoor_network_participation_ratio 0.5\n")
 	assert.Contains(t, body, "upgradoor_network_finality_lag_epochs 4\n")
@@ -351,7 +351,7 @@ func TestMetricsBeforeFirstPlanAndOnStoreError(t *testing.T) {
 
 	rec := h.get("/metrics")
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.NotContains(t, rec.Body.String(), "upgradoor_hosts ")
+	assert.NotContains(t, rec.Body.String(), "upgradoor_hosts{")
 	assert.NotContains(t, rec.Body.String(), "upgradoor_leases_open")
 	assert.Contains(t, rec.Body.String(), "upgradoor_network_gate_ok 0\n")
 }

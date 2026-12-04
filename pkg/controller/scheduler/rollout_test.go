@@ -1825,3 +1825,46 @@ func TestManualNeedsAreWithdrawn(t *testing.T) {
 	h.tick()
 	assert.Empty(t, withdraws(skipped))
 }
+
+// A rollout of a host group without canary has none: its hosts go up to the
+// host limit at once, a repaired host does not become one, and the first
+// success pauses nothing.
+func TestHostGroupWithoutCanary(t *testing.T) {
+	setup := func(t *testing.T) *worldBuilder {
+		t.Helper()
+
+		b := newWorldBuilder(t)
+		off, all := false, 100.0
+		b.w.Settings.PauseAfterCanaryPackages = true
+		b.w.HostGroupSettings = map[string]fleet.HostGroupSettings{"ci": {Canary: &off, MaxLeasedPercent: &all}}
+
+		for _, name := range []string{"c0", "c1", "c2", "c3"} {
+			b.host(name, 0).Group = "ci"
+			b.wants(name, packagesNeed("2.0"))
+		}
+
+		return b
+	}
+
+	t.Run("all at once", func(t *testing.T) {
+		b := setup(t)
+		b.step()
+
+		assert.Equal(t, []string{"c0", "c1", "c2", "c3"}, b.leasedHosts())
+		assert.Empty(t, b.mustRollout(scopedKey("ci", packagesKey("2.0"))).Canary)
+	})
+
+	t.Run("repaired first, then the rest", func(t *testing.T) {
+		b := setup(t)
+		b.broke("c0", packagesNeed("2.0"))
+		b.step()
+		require.Equal(t, []string{"c0"}, b.leasedHosts())
+
+		b.serve("c0")
+
+		r := b.mustRollout(scopedKey("ci", packagesKey("2.0")))
+		assert.Empty(t, r.Canary)
+		assert.False(t, r.Paused)
+		assert.Equal(t, []string{"c1", "c2", "c3"}, b.leasedHosts())
+	})
+}

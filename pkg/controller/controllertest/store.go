@@ -604,7 +604,7 @@ func auditMatches(f *store.AuditFilter, e *fleet.AuditEntry) bool {
 
 	inGroup := func(g fleet.AuditGroup) bool {
 		if g == fleet.AuditGroupSettings {
-			return settings
+			return settings || strings.HasPrefix(e.Target, fleet.AuditTargetHostGroupPrefix)
 		}
 
 		return !settings && info.Group == g

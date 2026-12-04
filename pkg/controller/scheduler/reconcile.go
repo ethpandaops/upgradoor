@@ -168,6 +168,14 @@ type hostGroup struct {
 	// busy is the first busy reason a group-scope check of one of the
 	// group's hosts gives the others; empty when none does.
 	busy string
+	// peers is minPeers, once it was asked for.
+	peers int
+	// refs are the hosts that a host of the group under a readiness check is
+	// compared with, as the pass found them (references); medians their
+	// median peer count per client, -1 where too few of them probe it
+	// (fleetMedian).
+	refs    []*hostView
+	medians map[string]int
 }
 
 // busyCheckReason says what keeps a busy check busy: its name and its
@@ -210,7 +218,7 @@ func groupScopeBusy(hv *hostView) string {
 		switch {
 		case b.Scope != protocol.BusyScopeGroup:
 		case hv.stale:
-			return "busy state unknown (" + hv.h.Name + " is stale)"
+			return "state unknown (" + hv.h.Name + " is stale)"
 		case b.Busy:
 			return busyCheckReason(b) + " (on " + hv.h.Name + ")"
 		}
@@ -393,8 +401,6 @@ type pass struct {
 	// rollout by host: a pass looks both up per host, and a fleet has many.
 	byHost  map[string][]*fleet.Directive
 	members map[*fleet.Rollout]*memberIndex
-	// peers is minPeers, once it was asked for.
-	peers int
 
 	audit []fleet.AuditEntry
 
@@ -411,11 +417,6 @@ type pass struct {
 	// first maps a rollout to the lease whose release in this pass was its
 	// first success (pauseAfterCanary).
 	first map[string]*fleet.Lease
-	// refs are the hosts that a host under a readiness check is compared with,
-	// as the pass found them (references); medians their median peer count
-	// per client, -1 where too few of them probe it (fleetMedian).
-	refs    []*hostView
-	medians map[string]int
 	// moves are the tag moves by host, lookups the lookups the pass asked
 	// for, refresh the tags to look up now.
 	moves   map[string][]TagMove
@@ -450,7 +451,6 @@ func newPass(w *World) *pass {
 		origDirectives: make(map[string]*fleet.Directive, len(w.Directives)),
 		byHost:         make(map[string][]*fleet.Directive, len(w.Directives)),
 		members:        make(map[*fleet.Rollout]*memberIndex, len(w.Rollouts)+2),
-		medians:        make(map[string]int, 2),
 		rows:           make(map[string]map[uint64]fleet.Liveness, len(w.Hosts)),
 		needs:          make(map[string]map[string][]protocol.Need, len(w.Rollouts)+2),
 		marked:         make(map[string]bool, 2),
@@ -547,12 +547,7 @@ func (p *pass) hostGroup(name string) *hostGroup {
 		return hg
 	}
 
-	hg := &hostGroup{name: name, set: p.w.Settings, network: true}
-
-	if name != "" {
-		layer := p.w.HostGroupSettings[name]
-		hg.set = p.w.Settings.For(&layer)
-	}
+	hg := &hostGroup{name: name, set: p.groupSettings(name), network: true}
 
 	hg.windowOpen = hg.set.GrantWindow.Open(p.now)
 	if next, ok := hg.set.GrantWindow.Next(p.now); ok && !hg.windowOpen {
@@ -567,6 +562,28 @@ func (p *pass) hostGroup(name string) *hostGroup {
 	p.hostGroupNames = append(p.hostGroupNames, name)
 
 	return hg
+}
+
+// groupSettings are the effective settings of the host group of the name.
+func (p *pass) groupSettings(name string) fleet.Settings {
+	if name == "" {
+		return p.w.Settings
+	}
+
+	layer := p.w.HostGroupSettings[name]
+
+	return p.w.Settings.For(&layer)
+}
+
+// rolloutSettings are the effective settings of the rollout's host group.
+func (p *pass) rolloutSettings(r *fleet.Rollout) *fleet.Settings {
+	if hg := p.hostGroups[r.HostGroup]; hg != nil {
+		return &hg.set
+	}
+
+	set := p.groupSettings(r.HostGroup)
+
+	return &set
 }
 
 // addDirective takes a directive into the pass.
@@ -788,6 +805,23 @@ func cloneOperation(op *protocol.Operation) *protocol.Operation {
 		pull := *op.Pull
 		c.Pull = &pull
 	}
+
+	if op.Hooks != nil {
+		hooks := *op.Hooks
+		hooks.Drain = cloneActionResult(op.Hooks.Drain)
+		hooks.Restore = cloneActionResult(op.Hooks.Restore)
+		c.Hooks = &hooks
+	}
+
+	return &c
+}
+
+func cloneActionResult(r *protocol.ActionResult) *protocol.ActionResult {
+	if r == nil {
+		return nil
+	}
+
+	c := *r
 
 	return &c
 }

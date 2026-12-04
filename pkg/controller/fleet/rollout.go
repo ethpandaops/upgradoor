@@ -383,6 +383,8 @@ type LeaseBaseline struct {
 	// Root is the component the unreadiness starts at: el, cl, a probed
 	// kind or vc; empty when none.
 	Root protocol.ContainerKind `json:"root,omitempty"`
+	// FailingChecks names the health checks that were not healthy.
+	FailingChecks []string `json:"failingChecks,omitempty"`
 }
 
 // BaselineContainer is one managed container in a LeaseBaseline.

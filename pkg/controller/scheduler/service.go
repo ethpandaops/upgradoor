@@ -1,10 +1,12 @@
 package scheduler
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +20,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/discovery"
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/store"
+	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
@@ -668,6 +671,10 @@ func (s *service) PatchSettings(
 		return current, false, nil
 	}
 
+	if err := s.validateLayers(ctx, &next); err != nil {
+		return current, false, err
+	}
+
 	if err := s.saveSettings(ctx, actor, "settings.update", &next, ""); err != nil {
 		return current, false, err
 	}
@@ -675,6 +682,26 @@ func (s *service) PatchSettings(
 	s.Nudge()
 
 	return next, true, nil
+}
+
+// validateLayers checks the stored settings layers of the host groups over
+// the global settings.
+func (s *service) validateLayers(ctx context.Context, global *fleet.Settings) error {
+	layers, err := s.HostGroupSettings(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, name := range sortedKeys(layers) {
+		layer := layers[name]
+		set := global.For(&layer)
+
+		if err := set.Validate(); err != nil {
+			return fmt.Errorf("%w: group %s: %w", ErrInvalidAction, name, err)
+		}
+	}
+
+	return nil
 }
 
 // saveSettings stores settings and audits the change with before and after.
@@ -687,26 +714,131 @@ func (s *service) saveSettings(
 		return err
 	}
 
-	if err := s.opts.Store.SaveSettings(ctx, s.opts.Defaults, *settings); err != nil {
-		return fmt.Errorf("scheduler: save settings: %w", err)
+	return saveAudited(ctx, s, actor, action, fleet.AuditTargetSettings, before, *settings, reason,
+		func(v fleet.Settings) error { return s.opts.Store.SaveSettings(ctx, s.opts.Defaults, v) })
+}
+
+// saveAudited stores after with save and audits the change on target with
+// before and after. The caller holds mu.
+func saveAudited[T any](
+	ctx context.Context, s *service, actor, action, target string, before, after T, reason string,
+	save func(v T) error,
+) error {
+	if err := save(after); err != nil {
+		return fmt.Errorf("scheduler: save %s: %w", target, err)
 	}
 
-	detail := map[string]any{"before": before, "after": *settings}
+	detail := map[string]any{keyBefore: before, keyAfter: after}
 	if reason != "" {
 		detail[keyReason] = reason
 	}
 
-	if err := s.appendAudit(ctx, s.entry(actor, action, "settings", detail)); err != nil {
+	if err := s.appendAudit(ctx, s.entry(actor, action, target, detail)); err != nil {
 		// The store has no transaction for settings plus audit. A change
 		// that could not be audited is taken back.
-		if undo := s.opts.Store.SaveSettings(ctx, s.opts.Defaults, before); undo != nil {
-			return errors.Join(err, fmt.Errorf("scheduler: restore settings: %w", undo))
+		if undo := save(before); undo != nil {
+			return errors.Join(err, fmt.Errorf("scheduler: restore %s: %w", target, undo))
 		}
 
 		return err
 	}
 
 	return nil
+}
+
+// groupSettings returns the effective settings of a host group.
+func (s *service) groupSettings(ctx context.Context, hostGroup string) (fleet.Settings, error) {
+	settings, err := s.Settings(ctx)
+	if err != nil || hostGroup == "" {
+		return settings, err
+	}
+
+	layers, err := s.HostGroupSettings(ctx)
+	if err != nil {
+		return fleet.Settings{}, err
+	}
+
+	layer := layers[hostGroup]
+
+	return settings.For(&layer), nil
+}
+
+// HostGroupSettings returns the stored settings layers of the named host
+// groups.
+func (s *service) HostGroupSettings(ctx context.Context) (map[string]fleet.HostGroupSettings, error) {
+	layers, err := s.opts.Store.LoadHostGroupSettings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: load host group settings: %w", err)
+	}
+
+	return layers, nil
+}
+
+// PatchHostGroupSettings changes the settings layer of a named host group in
+// one step under the lock, like PatchSettings: apply is given a copy of the
+// stored layer, the result is validated over the global settings, stored and
+// audited with the layer before and after; when apply changes nothing,
+// nothing is stored or audited. The default group has no layer of its own and
+// is refused; a group need not have hosts.
+func (s *service) PatchHostGroupSettings(
+	ctx context.Context, actor, hostGroup string, apply func(gs *fleet.HostGroupSettings) error,
+) error {
+	if hostGroup == "" {
+		return fmt.Errorf("%w: the default group has no settings of its own: they are the global settings",
+			ErrInvalidAction)
+	}
+
+	if err := identity.ValidateName(hostGroup); err != nil {
+		return fmt.Errorf("%w: group: %w", ErrInvalidAction, err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	global, err := s.Settings(ctx)
+	if err != nil {
+		return err
+	}
+
+	layers, err := s.HostGroupSettings(ctx)
+	if err != nil {
+		return err
+	}
+
+	current := layers[hostGroup]
+	next := current.Clone()
+
+	if err := apply(&next); err != nil {
+		return err
+	}
+
+	set := global.For(&next)
+	if err := set.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidAction, err)
+	}
+
+	if sameLayer(&next, &current) {
+		return nil
+	}
+
+	if err := saveAudited(ctx, s, actor, "hostgroup.settings.update", fleet.AuditTargetHostGroupPrefix+hostGroup,
+		current, next, "", func(v fleet.HostGroupSettings) error {
+			return s.opts.Store.SaveHostGroupSettings(ctx, hostGroup, &v)
+		}); err != nil {
+		return err
+	}
+
+	s.Nudge()
+
+	return nil
+}
+
+// sameLayer reports whether two settings layers set the same, as stored.
+func sameLayer(a, b *fleet.HostGroupSettings) bool {
+	x, errA := json.Marshal(a)
+	y, errB := json.Marshal(b)
+
+	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
 // actorName is the name an actor is recorded under. The scheduler's own name

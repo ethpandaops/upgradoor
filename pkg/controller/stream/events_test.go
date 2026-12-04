@@ -305,8 +305,8 @@ func TestUserEventStream(t *testing.T) {
 
 	snapshot := st.event(eventSnapshot)
 	assert.Equal(t, []string{
-		tableAudit, tableClients, wireKeyDetails, tableHosts, wireKeyVersion, tableImages, tableLeases, tableMembers,
-		tableNetwork, tablePlan, tableQueue, tableRollouts, wireKeyStrings, tableSlots,
+		tableAudit, tableClients, wireKeyDetails, tableHostGroups, tableHosts, wireKeyVersion, tableImages,
+		tableLeases, tableMembers, tableNetwork, tablePlan, tableQueue, tableRollouts, wireKeyStrings, tableSlots,
 		wireKeyTime, wireKeySchema,
 	}, keysOf(snapshot), "the teams of the containers are clients")
 

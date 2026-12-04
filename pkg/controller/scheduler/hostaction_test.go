@@ -133,3 +133,37 @@ func TestActionRolloutPolicyAndImpact(t *testing.T) {
 		})
 	}
 }
+
+// A host action runs on hosts of one host group, and not on a host that its
+// own busy checks keep busy.
+func TestHostActionOfOneHostGroup(t *testing.T) {
+	h := newHarness(t)
+
+	for _, name := range []string{"a", "b", "d"} {
+		h.addHost(name, 0)
+		h.sync(name, func(st *protocol.SyncRequest) { withAction(st, protocol.ImpactIndependent, false) })
+	}
+
+	h.inGroup("ci", "a", "b")
+	h.sync("b", func(st *protocol.SyncRequest) {
+		st.Busy = []protocol.BusyState{{Name: "job", Busy: true, Error: "exit status 2", Scope: protocol.BusyScopeGroup}}
+	})
+
+	basis := map[string]string{"a": "admin", "b": "admin", "d": "admin"}
+
+	_, err := h.svc.HostAction(h.ctx, "alice", HostActionRequest{Action: secAction, Hosts: []string{"a", "d"}, Basis: basis})
+	require.ErrorIs(t, err, ErrInvalidAction)
+	assert.Contains(t, err.Error(), "hosts of several groups selected: ci, default")
+
+	res, err := h.svc.HostAction(h.ctx, "alice", HostActionRequest{
+		Action: secAction, Hosts: []string{"a", "b"}, Basis: basis, IgnoreWindow: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, res.Hosts)
+	assert.Equal(t, map[string]string{"b": "busy: job: exit status 2"}, res.Rejected)
+
+	r := h.rollout(res.Rollout)
+	assert.Equal(t, "ci", r.HostGroup)
+	assert.True(t, r.IgnoreWindow)
+	assert.Equal(t, true, h.store.lastAuditOf("action.host-action").Detail[keyIgnoreWindow])
+}

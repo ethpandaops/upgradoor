@@ -265,7 +265,8 @@ func New(log logrus.FieldLogger, opts Options) (*Server, error) {
 	}
 
 	collector, err := metrics.New(s.log, opts.Registry, metrics.Options{
-		Store: opts.Store, Scheduler: opts.Scheduler, Gate: s.views.Gate, Now: opts.Now,
+		Store: opts.Store, Scheduler: opts.Scheduler, Gate: s.views.Gate,
+		Network: opts.Modules.Network, Now: opts.Now,
 	})
 	if err != nil {
 		return nil, err

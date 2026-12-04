@@ -21,7 +21,7 @@ export type AuditGroup =
   | 'ssh';
 
 /** fleet.AuditTargetKind */
-export type AuditTargetKind = 'host' | 'rollout' | 'settings' | 'sources' | 'request';
+export type AuditTargetKind = 'host' | 'rollout' | 'settings' | 'hostgroup' | 'sources' | 'request';
 
 /** fleet.AuditAction */
 export interface AuditActionInfo {
@@ -84,7 +84,7 @@ export const AUDIT_ACTIONS: readonly AuditActionInfo[] = [
   { action: 'settings.update', group: 'settings', target: 'settings' },
   { action: 'action.client-policy', group: 'settings', target: 'settings' },
   { action: 'action.arm-deploy-window', group: 'settings', target: 'settings' },
-  { action: 'hostgroup.settings.update', group: 'settings', target: 'settings' },
+  { action: 'hostgroup.settings.update', group: 'settings', target: 'hostgroup' },
   { action: 'sources.validator-ranges.refresh', group: 'sources', target: 'sources' },
   H('host.registered', 'hosts'),
   H('host.certificate-changed', 'hosts'),
@@ -132,6 +132,7 @@ export const TARGET_KIND_LABEL: Record<AuditTargetKind, string> = {
   host: 'Host',
   rollout: 'Rollout',
   settings: 'Settings',
+  hostgroup: 'Group settings',
   sources: 'Data source',
   request: 'Request',
 };
