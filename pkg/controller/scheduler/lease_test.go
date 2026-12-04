@@ -2272,13 +2272,13 @@ func TestUnboundHostGroupReadiness(t *testing.T) {
 		b.advance(5 * time.Second)
 		b.step()
 		require.NotNil(t, b.lease("a"))
-		assert.Equal(t, "check runner: service down", b.lease("a").Readiness)
+		assert.Equal(t, "check runner", b.lease("a").Readiness)
 
 		b.advance(10 * time.Minute)
 
 		out := b.step()
 		require.Nil(t, b.lease("a"))
-		assert.Equal(t, "not ready after 10m0s: check runner: service down", out.Leases[0].Error)
+		assert.Equal(t, "not ready after 10m0s: check runner", out.Leases[0].Error)
 	})
 }
 

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethpandaops/upgradoor/pkg/controller/authz"
 	"github.com/ethpandaops/upgradoor/pkg/controller/controllertest"
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/httpjson"
@@ -290,4 +292,80 @@ func TestSettingsPolicyClientsWithoutTeamsModule(t *testing.T) {
 	assert.Empty(t, h.sched.Recorded())
 
 	require.Equal(t, http.StatusOK, h.sendJSON(http.MethodPut, "/api/v1/settings", `{"minPeers":7}`).Code)
+}
+
+// A host group's settings are patched like the global ones; null gives a
+// setting back to the global value, and what the scheduler refuses is a bad
+// request.
+func TestHostGroupSettings(t *testing.T) {
+	h, st := realScheduler(t)
+	put := func(group, body string) *httptest.ResponseRecorder {
+		return h.sendJSON(http.MethodPut, "/api/v1/host-groups/"+group+"/settings", body)
+	}
+	group := func(body views.HostGroups, name string) *views.HostGroupView {
+		for i := range body.Groups {
+			if body.Groups[i].Name == name {
+				return &body.Groups[i]
+			}
+		}
+
+		return nil
+	}
+	global := fleet.DefaultSettings()
+
+	rec := put("ci", `{"policyImage":"manual","maxLeasedPercent":50,"grantWindow":{"spans":[]}}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	ci := group(controllertest.DecodeJSON[views.HostGroups](t, rec), "ci")
+	require.NotNil(t, ci, "a group without hosts that has settings")
+	assert.Equal(t, fleet.PolicyManual, *ci.Settings.PolicyImage)
+	assert.Equal(t, fleet.PolicyManual, ci.Effective.PolicyImage)
+	assert.InDelta(t, 50, ci.Effective.MaxLeasedPercent, 0)
+	assert.Equal(t, global.PolicyPackages, ci.Effective.PolicyPackages, "inherited")
+	assert.NotNil(t, ci.Settings.GrantWindow, "an empty window is a setting")
+	assert.Equal(t, []protocol.ContainerKind{}, ci.Kinds)
+
+	rec = put("ci", `{"policyImage":null}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	got := controllertest.DecodeJSON[views.HostGroups](t, h.get("/api/v1/host-groups"))
+	ci = group(got, "ci")
+	require.NotNil(t, ci)
+	assert.Nil(t, ci.Settings.PolicyImage)
+	assert.Equal(t, global.PolicyImage, ci.Effective.PolicyImage)
+	assert.Equal(t, 50.0, *ci.Settings.MaxLeasedPercent, "what the patch does not name stays")
+
+	audit, err := st.ListAudit(context.Background(), store.AuditFilter{Target: fleet.AuditTargetHostGroupPrefix + "ci"})
+	require.NoError(t, err)
+	assert.Len(t, audit, 2)
+
+	for name, tt := range map[string]struct{ group, body, contains string }{
+		"unknown key":       {"ci", `{"policyClients":{}}`, `unknown setting "policyClients"`},
+		"named twice":       {"ci", `{"canary":true,"canary":false}`, "canary is named twice"},
+		"invalid value":     {"ci", `{"maxLeasedPercent":150}`, "maxLeasedPercent"},
+		"invalid name":      {"-ci", `{"canary":true}`, "group"},
+		"not a setting doc": {"ci", `[]`, "the settings must be an object"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := put(tt.group, tt.body)
+			require.Equal(t, http.StatusBadRequest, got.Code, got.Body.String())
+			assert.Contains(t, controllertest.DecodeJSON[httpjson.ErrorBody](t, got).Error, tt.contains)
+		})
+	}
+
+	// The default group's settings are the global ones; no path names it.
+	req := httptest.NewRequest(http.MethodPut, controllertest.BaseURL+"/api/v1/host-groups//settings",
+		strings.NewReader(`{"canary":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.SetPathValue("group", "")
+
+	rec = httptest.NewRecorder()
+	h.srv.handlePutHostGroupSettings(rec, req, &authz.User{Actor: "alice", Open: true})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, controllertest.DecodeJSON[httpjson.ErrorBody](t, rec).Error, "default group")
+
+	// Without settings of its own and without hosts a group is gone.
+	rec = put("ci", `{"maxLeasedPercent":null,"grantWindow":null}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Nil(t, group(controllertest.DecodeJSON[views.HostGroups](t, rec), "ci"))
 }

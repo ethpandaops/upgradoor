@@ -23,6 +23,10 @@ import {
   type HoldRequest,
   type OfflineRequest,
   type HostDetail,
+  type HostGroupPlan,
+  type HostGroupRow,
+  type HostGroups,
+  type HostGroupSettings,
   type HostPlan,
   type HostListing,
   type HostSummary,
@@ -153,6 +157,7 @@ const ACTIONS: readonly string[] = [
   'end-lease',
   'ignore-gate',
   'ignore-budget',
+  'ignore-window',
   'approve-lease',
   'pause',
   'resume',
@@ -182,6 +187,29 @@ interface OverrideBase {
 
 /** A client name in normal form (protocol.ValidClient): the form of a team name. */
 const CLIENT_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+
+/** A host group's name, a certificate name (identity.ValidateName). */
+const HOST_GROUP_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
+
+/** The keys of a host group's settings (fleet.HostGroupSettings). */
+const HOST_GROUP_KEYS: readonly string[] = [
+  'maxUnavailablePercent',
+  'maxLeasedPercent',
+  'maxIndependentPercent',
+  'readyStableFor',
+  'readinessTimeout',
+  'minPeers',
+  'policyImage',
+  'policyPackages',
+  'policyReboot',
+  'actionPolicies',
+  'pauseAfterCanaryImage',
+  'pauseAfterCanaryPackages',
+  'pauseAfterCanaryReboot',
+  'canary',
+  'paused',
+  'grantWindow',
+] satisfies (keyof HostGroupSettings)[];
 
 /** The controller's slot history: its default, shortest and longest window in seconds, and its points per answer. */
 const SLOTS_WINDOW_DEFAULT = 3 * 3600;
@@ -515,6 +543,7 @@ export class MockController {
           rollouts: this.rollouts(STREAM_ROLLOUT_LIMIT),
           latestAuditId: this.data.audit.reduce((max, e) => Math.max(max, e.id), 0),
           sshLogins: this.data.sshLogins.length > 0,
+          hostGroups: this.hostGroupRows(),
         })
       : publicTables({ now: this.now(), gate: this.gate(), hosts: this.publicHosts(), images, slots });
 
@@ -610,6 +639,10 @@ export class MockController {
         this.authorizeAdmin(login);
         return this.sources.view();
       }
+      if (route === 'host-groups') {
+        this.authorizeAdmin(login);
+        return this.hostGroups();
+      }
       if (route === 'plan') return this.plan();
       if (route === 'slots') return this.slots(q.get('window'), true);
       if (route === 'audit') {
@@ -631,6 +664,12 @@ export class MockController {
     if (method === 'PUT' && route === 'settings') {
       this.authorize(login, { action: 'settings' });
       return this.putSettings(body);
+    }
+
+    const groupSettings = /^host-groups\/([^/]*)\/settings$/.exec(route);
+    if (method === 'PUT' && groupSettings) {
+      this.authorizeAdmin(login);
+      return this.putHostGroupSettings(decodeURIComponent(groupSettings[1] ?? ''), body);
     }
 
     if (method === 'POST' && route === 'settings/sources/validator-ranges/refresh') {
@@ -1282,6 +1321,9 @@ export class MockController {
       const notReady = !lease && !this.isStale(host.name) ? nodeMissing(host.node, this.data.settings.minPeers) : '';
       if (notReady) plan.notReady = notReady;
 
+      const busy = list(host.busy).find(b => b.busy);
+      if (busy) plan.busy = busy.reason ? `${busy.name}: ${busy.reason}` : busy.name;
+
       hosts[host.name] = plan;
     }
 
@@ -1310,17 +1352,149 @@ export class MockController {
       budget,
       queue,
       hosts,
-      // Every mock host is in the default group, and it has no grant window.
-      hostGroups: {
-        '': {
-          hosts: this.data.hosts.size,
-          budget,
-          paused: this.data.settings.paused,
-          network: true,
-          windowOpen: true,
-        },
-      },
+      hostGroups: this.hostGroupPlans(budget, hosts),
     };
+  }
+
+  /**
+   * hostGroupPlans are the plans of the host groups that have hosts. The default group has the fleet's budget;
+   * the others a host limit only, and no network. The mock's grant windows are always open.
+   */
+  private hostGroupPlans(budget: Budget, hosts: Record<string, HostPlan>): Record<string, HostGroupPlan> {
+    const out: Record<string, HostGroupPlan> = {};
+
+    for (const host of this.data.hosts.values()) {
+      const name = host.group ?? '';
+      const set = this.groupSettings(name);
+      const group = (out[name] ??= {
+        hosts: 0,
+        budget:
+          name === ''
+            ? budget
+            : { totalWeight: 0, allowedWeight: 0, unavailableWeight: 0, leasedHosts: 0, maxLeasedHosts: 1 },
+        paused: set.paused,
+        network: name === '',
+        windowOpen: true,
+      });
+      group.hosts += 1;
+
+      if (name !== '') {
+        if (hosts[host.name]?.leaseId) group.budget.leasedHosts += 1;
+        group.budget.maxLeasedHosts = Math.max(1, Math.floor((set.maxLeasedPercent / 100) * group.hosts));
+      }
+
+      const scoped = list(host.busy).find(b => b.busy && b.scope === 'group');
+      if (scoped && !group.busy) group.busy = `${scoped.name} (on ${host.name})`;
+    }
+
+    return out;
+  }
+
+  /** groupSettings are the effective settings of a host group (fleet.Settings.For). */
+  private groupSettings(name: string): Settings {
+    const layer = this.data.hostGroupLayers[name];
+    if (!layer) return this.data.settings;
+
+    const { actionPolicies, ...own } = layer;
+    const out: Settings = { ...this.data.settings, ...own };
+    if (layer.policyImage) {
+      out.policyClients = {};
+      out.policyKinds = {};
+    }
+    if (actionPolicies) out.actionPolicies = { ...out.actionPolicies, ...actionPolicies };
+
+    return out;
+  }
+
+  /** hostGroupNames are the host groups with hosts or settings of their own, by name. */
+  private hostGroupNames(): string[] {
+    const names = new Set(Object.keys(this.data.hostGroupLayers));
+    for (const host of this.data.hosts.values()) names.add(host.group ?? '');
+    return [...names].sort();
+  }
+
+  /** hostGroupRows are the rows of the stream's host group table. */
+  private hostGroupRows(): HostGroupRow[] {
+    const plans = this.plan().hostGroups ?? {};
+
+    return this.hostGroupNames().map(name => {
+      const set = this.groupSettings(name);
+      return {
+        name,
+        ...(plans[name] ?? {
+          hosts: 0,
+          budget: { totalWeight: 0, allowedWeight: 0, unavailableWeight: 0, leasedHosts: 0, maxLeasedHosts: 0 },
+          paused: false,
+          network: false,
+          windowOpen: false,
+        }),
+        settings: { ...this.data.hostGroupLayers[name] },
+        effective: {
+          policyImage: set.policyImage,
+          policyPackages: set.policyPackages,
+          policyReboot: set.policyReboot,
+          maxLeasedPercent: set.maxLeasedPercent,
+          canary: set.canary,
+          grantWindow: set.grantWindow,
+        },
+      };
+    });
+  }
+
+  /** hostGroups is the body of GET /api/v1/host-groups. */
+  private hostGroups(): HostGroups {
+    return {
+      groups: this.hostGroupNames().map(name => ({
+        name,
+        settings: { ...this.data.hostGroupLayers[name] },
+        effective: this.groupSettings(name),
+        kinds: this.kinds([...this.data.hosts.values()].filter(h => (h.group ?? '') === name)),
+      })),
+    };
+  }
+
+  /**
+   * putHostGroupSettings answers like the controller: the keys the body names are replaced, null gives a setting
+   * back to the global value, the others stay. 400 for the default group, an unknown key or a value out of range.
+   */
+  private putHostGroupSettings(name: string, body: unknown): HostGroups {
+    if (name === '')
+      throw new HttpError(400, 'scheduler: invalid action: the default group has no settings of its own');
+    if (!HOST_GROUP_NAME.test(name))
+      throw new HttpError(400, `scheduler: invalid action: group: invalid name "${name}"`);
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      throw new HttpError(400, 'the settings must be an object');
+    }
+
+    const before: HostGroupSettings = { ...this.data.hostGroupLayers[name] };
+    const next: Record<string, unknown> = { ...before };
+
+    for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+      if (!HOST_GROUP_KEYS.includes(key)) throw new HttpError(400, `invalid JSON body: unknown setting "${key}"`);
+      if (value === null) Reflect.deleteProperty(next, key);
+      else next[key] = value;
+    }
+
+    for (const key of ['policyImage', 'policyPackages', 'policyReboot']) {
+      const p = next[key];
+      if (p !== undefined && p !== 'auto' && p !== 'manual') throw new HttpError(400, `${key} must be auto or manual`);
+    }
+
+    const layer = next as HostGroupSettings;
+    for (const key of ['maxUnavailablePercent', 'maxLeasedPercent', 'maxIndependentPercent'] as const) {
+      const v = layer[key];
+      if (v !== undefined && (typeof v !== 'number' || v < 0 || v > 100)) {
+        throw new HttpError(400, `scheduler: invalid action: ${key} must be between 0 and 100`);
+      }
+    }
+
+    if (JSON.stringify(before) !== JSON.stringify(layer)) {
+      if (Object.keys(layer).length === 0) Reflect.deleteProperty(this.data.hostGroupLayers, name);
+      else this.data.hostGroupLayers[name] = layer;
+      this.log('hostgroup.settings.update', `hostgroup:${name}`, { before, after: { ...layer } });
+    }
+
+    return this.hostGroups();
   }
 
   // -------------------------------------------------------------- views
@@ -1331,6 +1505,7 @@ export class MockController {
       version: this.data.version,
       authProviderUrl: this.auth ? MOCK_AUTH_URL : '',
       authService: MOCK_AUTH_SERVICE,
+      modules: { network: true, teams: true },
     };
   }
 
@@ -1392,6 +1567,7 @@ export class MockController {
   private summary(host: HostDetail, plan: Plan, whole = false): HostSummary {
     return {
       name: host.name,
+      ...(host.group ? { group: host.group } : {}),
       roles: host.roles,
       validators: host.validators,
       lastSeen: this.iso(this.now() - this.seenAgo(host.name) * 1000),
@@ -1414,6 +1590,8 @@ export class MockController {
       verbs: host.verbs,
       actions: host.actions,
       needs: host.needs,
+      ...(host.busy ? { busy: host.busy } : {}),
+      ...(host.checks ? { checks: host.checks } : {}),
       plan: plan.hosts?.[host.name] ?? host.plan,
     };
   }
@@ -1703,10 +1881,10 @@ export class MockController {
     return { settings: { ...this.data.settings }, defaults: { ...this.data.defaults }, kinds: this.kinds() };
   }
 
-  /** kinds are the kinds of the managed containers of the fleet (views.FleetKinds). */
-  private kinds(): string[] {
+  /** kinds are the kinds of the managed containers of the hosts, the fleet by default (views.FleetKinds). */
+  private kinds(hosts: Iterable<HostDetail> = this.data.hosts.values()): string[] {
     const kinds = new Set<string>();
-    for (const host of this.data.hosts.values()) {
+    for (const host of hosts) {
       for (const c of list(host.containers)) if (c.managed && c.kind) kinds.add(c.kind);
     }
     const rank = (k: string) => {
@@ -1889,6 +2067,8 @@ export class MockController {
         return this.ignoreGate(body as ScopeRequest);
       case 'ignore-budget':
         return this.ignoreBudget(body as ScopeRequest);
+      case 'ignore-window':
+        return this.ignoreWindow(body as ScopeRequest);
       case 'approve-lease':
         return this.approveLease(body as ApproveLeaseRequest);
       case 'pause':
@@ -2600,6 +2780,22 @@ export class MockController {
     return { message: 'rollout ignores the budget', rollout: r.id };
   }
 
+  /** ignoreWindow lets one open rollout pass its host group's closed grant window. */
+  private ignoreWindow(req: ScopeRequest): ActionResult {
+    if (req.rollout === '') throw new HttpError(400, 'rollout must not be empty');
+    const r = this.openRollout(req.rollout);
+    if (!r.ignoreWindow) {
+      r.ignoreWindow = true;
+      r.updatedAt = this.iso(this.now());
+      this.log('action.ignore-window', r.id, {
+        before: { ignoreWindow: false },
+        after: { ignoreWindow: true },
+        reason: req.reason,
+      });
+    }
+    return { message: 'rollout passes the grant window', rollout: r.id };
+  }
+
   /** approveLease releases the verifying lease of one member at once, as the next reconcile would. */
   private approveLease(req: ApproveLeaseRequest): ActionResult {
     const r = this.rollout(req.rollout);
@@ -2877,8 +3073,11 @@ export class MockController {
 
 /** hostListing is a host's row of the host list (api.hostListing). */
 function hostListing(s: HostSummary): HostListing {
+  const checks = list(s.checks);
+  const failing = checks.filter(c => !c.healthy).map(c => c.name);
   return {
     name: s.name,
+    ...(s.group ? { group: s.group } : {}),
     roles: s.roles,
     validators: s.validators,
     lastSeen: s.lastSeen,
@@ -2907,6 +3106,8 @@ function hostListing(s: HostSummary): HostListing {
     actions: s.actions,
     needs: list(s.needs).map(n => ({ kind: n.kind })),
     plan: s.plan,
+    ...(checks.length > 0 ? { checksTotal: checks.length } : {}),
+    ...(failing.length > 0 ? { checksFailing: failing } : {}),
   };
 }
 

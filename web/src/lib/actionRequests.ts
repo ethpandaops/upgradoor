@@ -345,6 +345,11 @@ export function describeCall(call: ActionCall): string[] {
         'The host limit and the canary still apply. Other rollouts keep waiting for the budget. ' +
           'This is recorded in the audit log.',
       ];
+    case 'ignore-window':
+      return [
+        `Let rollout ${call.body.rollout} pass its host group's grant window while it is closed.`,
+        'The availability budget, the network gate and the canary still apply. This is recorded in the audit log.',
+      ];
     case 'approve-lease':
       return [
         `Approve the lease of ${call.body.host} in rollout ${call.body.rollout} now: it is released as ready ` +

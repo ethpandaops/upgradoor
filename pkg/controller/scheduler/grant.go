@@ -993,7 +993,9 @@ func (p *pass) grant() *Plan {
 	}
 
 	for name, hv := range p.hosts {
-		hp := HostPlan{Slot: SlotIdle, Weight: hv.weight, Live: hv.live, LiveKnown: hv.liveKnown}
+		hp := HostPlan{
+			Slot: SlotIdle, Weight: hv.weight, Live: hv.live, LiveKnown: hv.liveKnown, Busy: hv.busy,
+		}
 		reason, queued := reasons[name]
 
 		switch {

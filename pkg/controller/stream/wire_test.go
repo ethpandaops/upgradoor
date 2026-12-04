@@ -168,6 +168,9 @@ func TestWireRoundTrip(t *testing.T) {
 	lease.Rollouts = map[string]string{"reboot": "rollout-zz"}
 	lease.EndedAt = &started
 
+	snap, err := h.views.HostDetail(ctx, controllertest.HostSnapshotter)
+	require.NoError(t, err)
+
 	views := []any{
 		detail.HostSummary,
 		wireDetail{HostSummary: detail.HostSummary, CertHash: detail.CertHash, FirstSeen: detail.FirstSeen},
@@ -180,6 +183,9 @@ func TestWireRoundTrip(t *testing.T) {
 		wireGate{OK: true, Reasons: []string{}, Network: wireNetwork{NetworkHealth: plan.Gate.Network}},
 		views.NewPublicHosts([]*fleet.Host{h.store.Hosts["lighthouse-geth-1"]}).Hosts[0],
 		views.HostSummary{Name: "empty", Roles: []string{}},
+		hostGroupRow(t, h, controllertest.HostGroupSnapshotter),
+		hostGroupRow(t, h, controllertest.HostGroupIdle),
+		snap.HostSummary,
 	}
 
 	for _, strings := range []*stringTable{nil, newStringTable()} {
@@ -200,6 +206,20 @@ func TestWireRoundTrip(t *testing.T) {
 
 			assert.Equal(t, plainJSON(t, view), wireDecode(t, schema, row, table), "%s: %s", schema, data)
 		}
+	}
+}
+
+// hostGroupRow is the row of a host group of the fixture.
+func hostGroupRow(t *testing.T, h *harness, name string) wireHostGroup {
+	t.Helper()
+
+	settings := fleet.DefaultSettings()
+	layer := h.sched.HostGroupLayers[name]
+	effective := settings.For(&layer)
+
+	return wireHostGroup{
+		Name: name, HostGroupPlan: h.views.Plan().HostGroups[name], Settings: layer,
+		Effective: views.NewHostGroupEffective(&effective),
 	}
 }
 
@@ -421,10 +441,6 @@ func TestWireFiles(t *testing.T) {
 	h.sched.Set(func(f *controllertest.Scheduler) {
 		f.CurrentPlan.Gate.Network = h.beacon.Network
 		f.CurrentPlan.DeployWindow = scheduler.DeployWindow{Open: true, Until: &until}
-		f.CurrentPlan.HostGroups = map[string]scheduler.HostGroupPlan{
-			"":        {Hosts: 2, Budget: f.CurrentPlan.Budget, Network: true, WindowOpen: true},
-			"storage": {Hosts: 1, Paused: true, WindowNext: &until, Busy: "backup running"},
-		}
 	})
 	h.start()
 
@@ -613,10 +629,56 @@ func TestWireHostTableOfALargeFleet(t *testing.T) {
 	sums[4].Pending.Security = 9
 	hashes[4] = "changed"
 	sums[5].Pending.Security = 9 // without a new hash: the cached row stays
+	sums[6].Group = "ci"         // a new certificate, the same status
+	sums[7].Plan.Busy = "job: build"
 
 	patch, err := json.Marshal(build().diff(again))
 	require.NoError(t, err)
 	assert.Contains(t, string(patch), sums[3].Name)
 	assert.Contains(t, string(patch), sums[4].Name)
 	assert.NotContains(t, string(patch), sums[5].Name)
+	assert.Contains(t, string(patch), sums[6].Name)
+	assert.Contains(t, string(patch), sums[7].Name)
+}
+
+// The host groups are those of the plan and those with settings of their
+// own, which may have no hosts.
+func TestWireHostGroups(t *testing.T) {
+	manual, paused := fleet.PolicyManual, true
+	settings := fleet.DefaultSettings()
+	layers := map[string]fleet.HostGroupSettings{
+		"ci":    {PolicyImage: &manual},
+		"bench": {Paused: &paused},
+	}
+	plans := map[string]scheduler.HostGroupPlan{"": {Hosts: 2}, "ci": {Hosts: 1, Busy: "job (on c1)"}}
+
+	b := newDocBuilder(newStringTable(), "")
+	addHostGroups(b, plans, &settings, layers)
+	require.NoError(t, b.err)
+
+	rows := make(map[string]wireHostGroup, 3)
+
+	for _, key := range b.doc[tableHostGroups].keys {
+		var cells []any
+
+		data, err := json.Marshal(b.doc[tableHostGroups].rows[key])
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(data, &cells))
+
+		data, err = json.Marshal(wireDecode(t, "wireHostGroup", cells, b.strings.list))
+		require.NoError(t, err)
+
+		var row wireHostGroup
+		require.NoError(t, json.Unmarshal(data, &row))
+
+		rows[row.Name] = row
+	}
+
+	require.Len(t, rows, 3)
+	assert.Equal(t, layers["bench"], rows["bench"].Settings)
+	assert.Zero(t, rows["bench"].Hosts, "no hosts")
+	assert.Equal(t, fleet.PolicyManual, rows["ci"].Effective.PolicyImage)
+	assert.Equal(t, "job (on c1)", rows["ci"].Busy)
+	assert.Equal(t, settings.PolicyImage, rows[""].Effective.PolicyImage)
+	assert.Zero(t, rows[""].Settings)
 }

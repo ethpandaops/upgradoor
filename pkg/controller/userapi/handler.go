@@ -153,6 +153,8 @@ func (s *Handler) Routes() []Route {
 		{Method: http.MethodGet, Pattern: "/api/v1/settings", User: s.handleGetSettings},
 		{Method: http.MethodPut, Pattern: "/api/v1/settings", User: s.handlePutSettings},
 		{Method: http.MethodGet, Pattern: "/api/v1/settings/sources", User: s.handleSources},
+		{Method: http.MethodGet, Pattern: "/api/v1/host-groups", User: s.handleHostGroups},
+		{Method: http.MethodPut, Pattern: "/api/v1/host-groups/{group}/settings", User: s.handlePutHostGroupSettings},
 		{
 			Method: http.MethodPost, Pattern: "/api/v1/settings/sources/validator-ranges/refresh",
 			User: s.handleRefreshValidatorRanges,

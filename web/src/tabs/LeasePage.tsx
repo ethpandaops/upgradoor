@@ -25,6 +25,7 @@ const PHASE_TEXT: Record<Phase, string> = {
   rebooting: 'rebooting the host',
   starting: 'containers are starting',
   verifying: 'containers must stay up and answer their probes',
+  restoring: 'the host is put back to work',
   done: 'the agent finished its work',
   failed: 'the agent reported a failure',
 };

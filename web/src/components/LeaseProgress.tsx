@@ -28,6 +28,7 @@ function leaseStep(lease: Lease): { steps: StepName[]; current: number; failed: 
     case 'rebooting':
       return { steps, current: Math.max(at('Reboot'), at('Apply')), failed };
     case 'starting':
+    case 'restoring':
       return { steps, current: at('Start'), failed };
     case 'verifying':
       return { steps, current: at('Verify'), failed };

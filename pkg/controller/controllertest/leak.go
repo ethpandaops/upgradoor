@@ -48,6 +48,10 @@ const (
 	SecretFlag          = "--zz-secret-flag=7"
 	SecretActionName    = "zz-flush-caches"
 	SecretActionOutput  = "zz flushed 3 caches on /dev/zzsda1"
+	SecretBusyReason    = "zz snapshot of /srv/zzchain runs"
+	SecretBusyError     = "zz lock check: open /run/zzlock: permission denied"
+	SecretCheckError    = "zz api 10.77.0.11:5000 answered 503"
+	SecretHookOutput    = "zz stopped zzrunner.service"
 	// Teams are team names; these two carry no "zz", so the catch-all below
 	// is not what finds them.
 	SecretOwnerEL = "qq-stealth-el-team"
@@ -63,7 +67,8 @@ var LeakSecrets = []string{
 	SecretProbeError, SecretRegistryError, SecretBeaconError, SecretLeaseError,
 	SecretReadiness, SecretPeerLayer, SecretPauseReason,
 	SecretAuditActor, SecretFlag, SecretActionName, SecretActionOutput, SecretOwnerEL, SecretOwnerCL,
-	SecretRangesError, SecretSettingsKey, "zz", "10.77.", "cluster.local",
+	SecretRangesError, SecretSettingsKey, SecretBusyReason, SecretBusyError, SecretCheckError, SecretHookOutput,
+	"zz", "10.77.", "cluster.local",
 }
 
 // AdminSecrets are the values of the leak fixture that only the admin pages
@@ -77,18 +82,31 @@ var AdminSecrets = []string{
 // HostDetailSecrets are the values of the leak fixture that a login reads
 // only with the full view of the host (views.Access): the system of the
 // host, its unmanaged containers, the internals of managed containers, its
-// identity, its resource use and its host actions. Of them, the command line of the
-// container geth belongs to the team SecretOwnerEL.
+// identity, its resource use, its host actions and hooks, and the error
+// texts of its busy and health checks. Of them, the command line of the
+// container geth belongs to the team SecretOwnerEL; the busy and health
+// checks are HostSnapshotter's. A busy check's reason is no secret of the
+// host: the plan quotes it, like a hold reason.
 var HostDetailSecrets = []string{
 	SecretKernelRunning, SecretKernelNewest, SecretOSPretty, SecretOSID, SecretOSVersion,
 	SecretArch, SecretAddr, SecretAddr6, SecretCertHash, SecretPkgName, SecretPkgVersion,
 	SecretPkgCandidate, SecretBlockedPkg, SecretBlockedTo, SecretAgentVersion, SecretBootID,
 	SecretOtherImage, SecretContainerID, SecretImageID, SecretProbeError, SecretFlag,
-	SecretActionName, SecretActionOutput,
+	SecretActionName, SecretActionOutput, SecretBusyError, SecretCheckError, SecretHookOutput,
 }
 
+// The second host group of the leak fixture: not bound to the network, with
+// settings of its own; HostSnapshotter is in it and busy. HostGroupIdle has
+// settings and no hosts.
+const (
+	HostGroupSnapshotter = "snapshotter"
+	HostGroupIdle        = "benchmark"
+	HostSnapshotter      = "snapshotter-1"
+)
+
 // LeakFixture fills the fakes with a host that carries every kind of data
-// the controller knows, plus a second host one digest behind.
+// the controller knows, plus a second host one digest behind, and a busy
+// host of a second host group.
 func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 	t.Helper()
 
@@ -210,6 +228,24 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 		LastSeen: Epoch, RemoteAddr: SecretAddr,
 	}
 
+	snapshotter := status("sha256:c2c2", nil)
+	snapshotter.Containers = []protocol.Container{{
+		Name: "snapshotter", Image: "ethpandaops/snapshotter:latest", State: "running", Managed: true,
+		Kind: "snapshotter",
+	}}
+	snapshotter.Node = protocol.NodeHealth{}
+	snapshotter.Busy = []protocol.BusyState{
+		{Name: "lock", Busy: true, Error: SecretBusyError, Scope: protocol.BusyScopeHost},
+		{Name: "snapshot", Busy: true, Reason: SecretBusyReason, Scope: protocol.BusyScopeGroup},
+	}
+	snapshotter.Checks = []protocol.CheckResult{
+		{Name: "api", Error: SecretCheckError}, {Name: "disk", Healthy: true},
+	}
+	st.Hosts[HostSnapshotter] = &fleet.Host{
+		Name: HostSnapshotter, Group: HostGroupSnapshotter, CertHash: SecretCertHash, Roles: []string{"snapshotter"},
+		FirstSeen: Epoch.Add(-48 * time.Hour), LastSeen: Epoch, RemoteAddr: SecretAddr, Status: snapshotter,
+	}
+
 	st.Inventories["lighthouse-geth-1"] = &protocol.Inventory{
 		Hash: "inv-hash", CollectedAt: Epoch,
 		OS: protocol.OSInfo{
@@ -250,6 +286,10 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 				NeedID: "action/1", Status: protocol.StepFailed,
 				Action: &protocol.ActionResult{ExitCode: 1, Output: SecretActionOutput},
 			}},
+			Hooks: &protocol.HookResults{
+				Drain:   &protocol.ActionResult{Output: SecretHookOutput},
+				Restore: &protocol.ActionResult{ExitCode: 1, Output: SecretHookOutput},
+			},
 		},
 	}}
 	// A rollout that the scheduler paused, with its reason.
@@ -300,7 +340,21 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 	}
 
 	beacon.Network = health
+	manual, leased, off := fleet.PolicyManual, 20.0, false
+	paused := true
+	window := &fleet.GrantWindow{Spans: []fleet.WindowSpan{
+		{Days: []string{"mon", "thu"}, Start: "02:00", Duration: fleet.Duration(3 * time.Hour)},
+	}}
+	opens := Epoch.Add(5 * time.Hour)
+
 	sched.Set(func(f *Scheduler) {
+		f.HostGroupLayers = map[string]fleet.HostGroupSettings{
+			HostGroupSnapshotter: {
+				PolicyImage: &manual, MaxLeasedPercent: &leased, Canary: &off, GrantWindow: window,
+				ActionPolicies: fleet.ActionPolicies{"snapshot-now": fleet.PolicyAuto},
+			},
+			HostGroupIdle: {Paused: &paused},
+		}
 		f.CurrentPlan = &scheduler.Plan{
 			ComputedAt: Epoch,
 			Gate: scheduler.Gate{
@@ -308,8 +362,10 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 			},
 			Budget: scheduler.Budget{TotalWeight: 200, AllowedWeight: 20, UnavailableWeight: 10},
 			HostGroups: map[string]scheduler.HostGroupPlan{"": {
-				Hosts: 3, Network: true,
+				Hosts: 3, Network: true, WindowOpen: true,
 				Budget: scheduler.Budget{TotalWeight: 200, AllowedWeight: 20, UnavailableWeight: 10},
+			}, HostGroupSnapshotter: {
+				Hosts: 1, WindowNext: &opens, Busy: "snapshot: " + SecretBusyReason + " (on " + HostSnapshotter + ")",
 			}},
 			Queue: []scheduler.QueueEntry{{
 				Host: "lighthouse-geth-1", Position: 1, Reason: SecretHoldReason,
@@ -326,6 +382,7 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 					Slot: scheduler.SlotQueued, Weight: 100, Live: 100, LiveKnown: true,
 					Reason: scheduler.ReasonGatePrefix + "beacon unavailable: " + SecretBeaconError,
 				},
+				HostSnapshotter: {Slot: scheduler.SlotIdle, NotReady: "check api", Busy: "lock: check failed"},
 			},
 		}
 	})

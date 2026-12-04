@@ -160,7 +160,7 @@ func TestHostActionOfOneHostGroup(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a"}, res.Hosts)
-	assert.Equal(t, map[string]string{"b": "busy: job: exit status 2"}, res.Rejected)
+	assert.Equal(t, map[string]string{"b": "busy: job: check failed"}, res.Rejected)
 
 	r := h.rollout(res.Rollout)
 	assert.Equal(t, "ci", r.HostGroup)

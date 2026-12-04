@@ -940,7 +940,9 @@ type streamViews struct {
 	planned  func(host string) bool
 	rollouts *views.Rollouts
 	settings fleet.Settings
-	audit    views.AuditHead
+	// layers are the settings layers of the named host groups.
+	layers map[string]fleet.HostGroupSettings
+	audit  views.AuditHead
 	// teams builds the clients table.
 	teams bool
 }
@@ -957,7 +959,13 @@ func (s *Handler) streamDocs(ctx context.Context, st *eventState, details []deta
 		return nil, fmt.Errorf("settings: %w", err)
 	}
 
+	layers, err := s.opts.Scheduler.HostGroupSettings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("host group settings: %w", err)
+	}
+
 	v := &streamViews{
+		layers:       layers,
 		now:          s.now(),
 		publicGate:   s.views.PublicGate(),
 		publicHosts:  views.NewPublicHosts(hosts),
@@ -1106,9 +1114,7 @@ func (v *streamViews) loginDoc(
 		Paused: v.plan.Paused, Budget: v.plan.Budget, DeployWindow: v.plan.DeployWindow,
 	})
 
-	for _, name := range slices.Sorted(maps.Keys(v.plan.HostGroups)) {
-		b.add(tableHostGroups, wireHostGroup{Name: name, HostGroupPlan: v.plan.HostGroups[name]})
-	}
+	addHostGroups(b, v.plan.HostGroups, &v.settings, v.layers)
 
 	for i := range v.plan.Queue {
 		b.add(tableQueue, v.plan.Queue[i])
@@ -1126,6 +1132,31 @@ func (v *streamViews) loginDoc(
 	b.one(tableAudit, v.audit)
 
 	return rows
+}
+
+// addHostGroups puts the host groups of the plan and those with a settings
+// layer.
+func addHostGroups(
+	b *docBuilder, plans map[string]scheduler.HostGroupPlan, settings *fleet.Settings,
+	layers map[string]fleet.HostGroupSettings,
+) {
+	names := slices.Collect(maps.Keys(plans))
+	for name := range layers {
+		if _, ok := plans[name]; !ok {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	for _, name := range names {
+		layer := layers[name]
+		effective := settings.For(&layer)
+		b.add(tableHostGroups, wireHostGroup{
+			Name: name, HostGroupPlan: plans[name], Settings: layer,
+			Effective: views.NewHostGroupEffective(&effective),
+		})
+	}
 }
 
 // addImages puts the image references and the digest each points at.

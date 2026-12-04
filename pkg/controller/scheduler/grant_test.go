@@ -1628,6 +1628,8 @@ func TestBusyHostIsNotGranted(t *testing.T) {
 	assert.Equal(t, map[string]string{"a": "busy: job: running"}, queueReasons(out.Plan))
 	assert.Equal(t, WaitBusy, out.Plan.Queue[0].Wait)
 	assert.Empty(t, out.Plan.Queue[0].Rollout)
+	assert.Equal(t, "job: running", out.Plan.Hosts["a"].Busy)
+	assert.Empty(t, out.Plan.Hosts["b"].Busy)
 
 	// Busy once its lease runs: the lease goes on.
 	b.report("b", protocol.PhaseApplying, true)

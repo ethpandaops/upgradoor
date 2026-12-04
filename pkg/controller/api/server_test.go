@@ -398,7 +398,7 @@ func everyUserRouteIsGuarded(t *testing.T, modules views.Modules) {
 	// for the packages of the fleet, audit for the audit log and the SSH logins.
 	adminReads := []string{
 		"GET /api/v1/settings", "GET /api/v1/settings/sources", "GET /api/v1/packages", "GET /api/v1/audit",
-		"GET /api/v1/ssh-logins",
+		"GET /api/v1/ssh-logins", "GET /api/v1/host-groups",
 	}
 	mutating := 0
 
@@ -437,8 +437,9 @@ func everyUserRouteIsGuarded(t *testing.T, modules views.Modules) {
 		})
 	}
 
-	// The actions, the settings, the registry and the validator ranges refresh.
-	assert.Equal(t, len(actionNames(h))+3, mutating)
+	// The actions, the settings, a host group's settings, the registry and
+	// the validator ranges refresh.
+	assert.Equal(t, len(actionNames(h))+4, mutating)
 
 	for _, name := range actionNames(h) {
 		assert.Contains(t, routes, "POST /api/v1/actions/"+name)

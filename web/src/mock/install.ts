@@ -13,6 +13,8 @@
 //   &fleet=huge                    the same with twelve hundred hosts
 //   &fleet=quiet                   the small fleet with nothing going on, in
 //                                  its initial deployment window
+//   &fleet=groups                  the small fleet with a second host group
+//                                  (a busy CI runner) and a group without hosts
 //   &window=open                   start in the initial deployment window
 //   ?mock=auth&as=team             who the fake client is logged in as:
 //                                  staff (every feature), team (the team
@@ -156,7 +158,7 @@ export function installMock(mode: MockMode, search: string): MockHandle {
   const controller = new MockController({
     auth: mode !== 'open',
     latencyMs: 120,
-    fleet: fleet === 'large' || fleet === 'huge' || fleet === 'quiet' ? fleet : 'small',
+    fleet: fleet === 'large' || fleet === 'huge' || fleet === 'quiet' || fleet === 'groups' ? fleet : 'small',
   });
   let client: FakeAuthenticatoor | undefined;
 

@@ -74,6 +74,7 @@ var wireRefFields = []string{
 	"newestKernel", "prettyName", "versionId", "arch", "grantedBy", "createdBy", "actor",
 	"action", "origin", "layer", "by", "after", "rollout", "target", "localReason",
 	"timingError", "health", "from", "to", "candidate", "current", "host", "description", "feature",
+	"group",
 }
 
 var (
@@ -269,11 +270,17 @@ type wirePlan struct {
 	DeployWindow scheduler.DeployWindow `json:"deployWindow"`
 }
 
-// wireHostGroup is a host group's row; the default group's name is "".
+// wireHostGroup is a host group's row; the default group's name is "". A
+// group with settings and no hosts has a row with an empty plan.
 type wireHostGroup struct {
 	Name string `json:"name"`
 
 	scheduler.HostGroupPlan
+
+	// Settings are what the group sets itself; Effective what its header
+	// shows of its effective settings.
+	Settings  fleet.HostGroupSettings  `json:"settings"`
+	Effective views.HostGroupEffective `json:"effective"`
 }
 
 // wireMember is one host of a rollout.
@@ -845,6 +852,7 @@ func wireBoot(sum *views.HostSummary, boots map[string]time.Time) time.Time {
 // change is not encoded again.
 type hostRowKey struct {
 	status     string
+	group      string
 	roles      string
 	validators uint64
 	stale      bool
@@ -865,6 +873,7 @@ type planKey struct {
 	leaseID      string
 	reason       string
 	notReady     string
+	busy         string
 }
 
 // holdRequestsKey is the hold requests of a host's plan in a row key.
@@ -898,11 +907,12 @@ func addHosts(
 	for i := range sums {
 		sum := &sums[i]
 		key := hostRowKey{
-			status: statusHashes[i], roles: strings.Join(sum.Roles, "\x00"), validators: sum.Validators,
-			stale: sum.Stale, boot: wireBoot(sum, boots),
+			status: statusHashes[i], group: sum.Group, roles: strings.Join(sum.Roles, "\x00"),
+			validators: sum.Validators, stale: sum.Stale, boot: wireBoot(sum, boots),
 			plan: planKey{
 				slot: sum.Plan.Slot, weight: sum.Plan.Weight, live: sum.Plan.Live, liveKnown: sum.Plan.LiveKnown,
 				leaseID: sum.Plan.LeaseID, reason: sum.Plan.Reason, notReady: sum.Plan.NotReady,
+				busy: sum.Plan.Busy,
 			},
 			holdRequests: holdRequestsKey(sum.Plan.HoldRequests), unplanned: !planned(sum.Name),
 		}

@@ -29,6 +29,8 @@ import type {
   RolloutHostsRequest,
   ScopeRequest,
   ArmRequest,
+  HostGroups,
+  HostGroupSettingsPatch,
   Settings,
   SettingsBody,
   ValidatorRangesRefresh,
@@ -168,6 +170,7 @@ interface ActionBodies {
   'host-action': HostActionRequest;
   'ignore-gate': ScopeRequest;
   'ignore-budget': ScopeRequest;
+  'ignore-window': ScopeRequest;
   'approve-lease': ApproveLeaseRequest;
 }
 
@@ -331,6 +334,20 @@ export class ApiClient {
   /** putSettings changes the settings the body names; the others stay as they are. */
   putSettings(settings: Partial<Settings>): Promise<SettingsBody> {
     return this.request('/api/v1/settings', { user: true, method: 'PUT', body: settings });
+  }
+
+  /** hostGroups asks for the settings of every host group (admin). */
+  hostGroups(signal?: AbortSignal): Promise<HostGroups> {
+    return this.request('/api/v1/host-groups', { user: true, signal });
+  }
+
+  /** putHostGroupSettings changes the settings of a host group the patch names; null gives one back to the global value. */
+  putHostGroupSettings(group: string, patch: HostGroupSettingsPatch): Promise<HostGroups> {
+    return this.request(`/api/v1/host-groups/${encodeURIComponent(group)}/settings`, {
+      user: true,
+      method: 'PUT',
+      body: patch,
+    });
   }
 
   /** dataSources asks for the beacon endpoints and the validator ranges inventory (admin). */

@@ -1,5 +1,5 @@
 {
- "version": "16b6bcee74c6",
+ "version": "db23e532784b",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -196,6 +196,30 @@
     "omit": true
    }
   ],
+  "BusyState": [
+   {
+    "n": "name",
+    "t": "s"
+   },
+   {
+    "n": "busy",
+    "t": "b"
+   },
+   {
+    "n": "reason",
+    "t": "r",
+    "omit": true
+   },
+   {
+    "n": "scope",
+    "t": "r"
+   },
+   {
+    "n": "error",
+    "t": "r",
+    "omit": true
+   }
+  ],
   "CLHealth": [
    {
     "n": "reachable",
@@ -251,6 +275,21 @@
    {
     "n": "busy",
     "t": "j",
+    "omit": true
+   }
+  ],
+  "CheckResult": [
+   {
+    "n": "name",
+    "t": "s"
+   },
+   {
+    "n": "healthy",
+    "t": "b"
+   },
+   {
+    "n": "error",
+    "t": "r",
     "omit": true
    }
   ],
@@ -632,6 +671,14 @@
     "omit": true
    }
   ],
+  "GrantWindow": [
+   {
+    "n": "spans",
+    "t": "a",
+    "of": "WindowSpan",
+    "omit": true
+   }
+  ],
   "Hold": [
    {
     "n": "local",
@@ -660,6 +707,116 @@
     "n": "restore",
     "t": "o",
     "of": "ActionResult",
+    "omit": true
+   }
+  ],
+  "HostGroupEffective": [
+   {
+    "n": "policyImage",
+    "t": "r"
+   },
+   {
+    "n": "policyPackages",
+    "t": "r"
+   },
+   {
+    "n": "policyReboot",
+    "t": "r"
+   },
+   {
+    "n": "maxLeasedPercent",
+    "t": "n"
+   },
+   {
+    "n": "canary",
+    "t": "b"
+   },
+   {
+    "n": "grantWindow",
+    "t": "o",
+    "of": "GrantWindow"
+   }
+  ],
+  "HostGroupSettings": [
+   {
+    "n": "maxUnavailablePercent",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "maxLeasedPercent",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "maxIndependentPercent",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "readyStableFor",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "readinessTimeout",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "minPeers",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "policyImage",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "policyPackages",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "policyReboot",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "actionPolicies",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "pauseAfterCanaryImage",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "pauseAfterCanaryPackages",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "pauseAfterCanaryReboot",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "canary",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "paused",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "grantWindow",
+    "t": "o",
+    "of": "GrantWindow",
     "omit": true
    }
   ],
@@ -712,6 +869,11 @@
    },
    {
     "n": "notReady",
+    "t": "s",
+    "omit": true
+   },
+   {
+    "n": "busy",
     "t": "s",
     "omit": true
    },
@@ -1958,10 +2120,29 @@
     "t": "b"
    }
   ],
+  "WindowSpan": [
+   {
+    "n": "days",
+    "t": "l"
+   },
+   {
+    "n": "start",
+    "t": "s"
+   },
+   {
+    "n": "duration",
+    "t": "j"
+   }
+  ],
   "wireDetail": [
    {
     "n": "name",
     "t": "s"
+   },
+   {
+    "n": "group",
+    "t": "r",
+    "omit": true
    },
    {
     "n": "roles",
@@ -2053,6 +2234,18 @@
     "of": "ActionInfo"
    },
    {
+    "n": "busy",
+    "t": "a",
+    "of": "BusyState",
+    "omit": true
+   },
+   {
+    "n": "checks",
+    "t": "a",
+    "of": "CheckResult",
+    "omit": true
+   },
+   {
     "n": "plan",
     "t": "o",
     "of": "HostPlan"
@@ -2103,6 +2296,11 @@
    {
     "n": "name",
     "t": "s"
+   },
+   {
+    "n": "group",
+    "t": "r",
+    "omit": true
    },
    {
     "n": "roles",
@@ -2193,6 +2391,16 @@
     "of": "ActionInfo"
    },
    {
+    "n": "checksTotal",
+    "t": "n",
+    "omit": true
+   },
+   {
+    "n": "checksFailing",
+    "t": "l",
+    "omit": true
+   },
+   {
     "n": "bootTime",
     "t": "t"
    },
@@ -2237,6 +2445,16 @@
     "n": "busy",
     "t": "s",
     "omit": true
+   },
+   {
+    "n": "settings",
+    "t": "o",
+    "of": "HostGroupSettings"
+   },
+   {
+    "n": "effective",
+    "t": "o",
+    "of": "HostGroupEffective"
    }
   ],
   "wireImage": [

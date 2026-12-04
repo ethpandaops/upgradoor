@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/authz"
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/httpjson"
+	"github.com/ethpandaops/upgradoor/pkg/controller/scheduler"
 )
 
 // settingsPatch is the body of PUT /api/v1/settings: the settings it names,
@@ -66,21 +68,18 @@ func (p *settingsPatch) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// settingNames are the JSON names of the settings.
-func settingNames() []string {
-	raw, err := json.Marshal(fleet.Settings{})
-	if err != nil {
-		return nil
-	}
+// jsonNames are the JSON names of the fields of the struct T, sorted.
+func jsonNames[T any]() []string {
+	t := reflect.TypeFor[T]()
+	names := make([]string, 0, t.NumField())
 
-	fields := make(map[string]json.RawMessage, 16)
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil
-	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 
-	names := make([]string, 0, len(fields))
-	for name := range fields {
-		names = append(names, name)
+		if f.IsExported() && name != "" && name != "-" {
+			names = append(names, name)
+		}
 	}
 
 	slices.Sort(names)
@@ -89,12 +88,11 @@ func settingNames() []string {
 }
 
 // check refuses what cannot be a value of a setting before anything is
-// applied: a key that is no setting, null, a number that is written as more
-// than nothing and cannot be told from 0 (1e-400 for a share), and the client
-// policies without the teams module.
-func (p *settingsPatch) check(teams bool) error {
-	names := settingNames()
-
+// applied: a key that is not one of names, null unless inherit (a host
+// group's setting, which null gives back to the global one), a number that
+// is written as more than nothing and cannot be told from 0 (1e-400 for a
+// share), and the client policies without the teams module.
+func (p *settingsPatch) check(names []string, inherit, teams bool) error {
 	for _, key := range p.keys {
 		if !slices.Contains(names, key) {
 			return httpjson.BadRequestf("invalid JSON body: unknown setting %q", key)
@@ -106,7 +104,7 @@ func (p *settingsPatch) check(teams bool) error {
 
 		literal := string(bytes.TrimSpace(p.values[key]))
 
-		if literal == "null" {
+		if literal == "null" && !inherit {
 			return httpjson.BadRequestf("invalid JSON body: %s must not be null", key)
 		}
 
@@ -135,18 +133,10 @@ func underflows(literal string) bool {
 // whole. It runs under the scheduler's lock, on the settings as they are
 // then. Nothing is changed when it fails.
 func (p *settingsPatch) apply(settings *fleet.Settings) error {
-	raw, err := json.Marshal(p.values)
-	if err != nil {
-		return httpjson.BadRequestf("invalid JSON body: %s", err.Error())
-	}
-
 	next := *settings
 
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&next); err != nil {
-		return httpjson.BadRequestf("invalid JSON body: %s", err.Error())
+	if err := patchOnto(p, &next); err != nil {
+		return err
 	}
 
 	if err := next.Validate(); err != nil {
@@ -154,6 +144,30 @@ func (p *settingsPatch) apply(settings *fleet.Settings) error {
 	}
 
 	*settings = next
+
+	return nil
+}
+
+// applyLayer puts the named values onto a host group's settings layer; null
+// clears a setting. The scheduler validates the result over the global
+// settings.
+func (p *settingsPatch) applyLayer(gs *fleet.HostGroupSettings) error {
+	return patchOnto(p, gs)
+}
+
+// patchOnto decodes the named values onto v.
+func patchOnto[T any](p *settingsPatch, v *T) error {
+	raw, err := json.Marshal(p.values)
+	if err != nil {
+		return httpjson.BadRequestf("invalid JSON body: %s", err.Error())
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(v); err != nil {
+		return httpjson.BadRequestf("invalid JSON body: %s", err.Error())
+	}
 
 	return nil
 }
@@ -185,7 +199,7 @@ func (s *Handler) handlePutSettings(w http.ResponseWriter, r *http.Request, u *a
 		return
 	}
 
-	if err := patch.check(s.opts.Modules.Teams); err != nil {
+	if err := patch.check(jsonNames[fleet.Settings](), false, s.opts.Modules.Teams); err != nil {
 		s.writeBodyError(w, err)
 
 		return
@@ -208,6 +222,74 @@ func (s *Handler) handlePutSettings(w http.ResponseWriter, r *http.Request, u *a
 	s.opts.Notify()
 
 	body, err := s.settingsBody(ctx, &stored)
+	if err != nil {
+		httpjson.InternalError(s.log, w, r, err)
+
+		return
+	}
+
+	httpjson.Write(s.log, w, http.StatusOK, body)
+}
+
+// handleHostGroups serves GET /api/v1/host-groups; it needs the feature
+// admin, like the global settings.
+func (s *Handler) handleHostGroups(w http.ResponseWriter, r *http.Request, u *authz.User) {
+	ctx, ok := s.authz.Allow(w, r, u, &authz.Requirement{Feature: authz.FeatureAdmin})
+	if !ok {
+		return
+	}
+
+	body, err := s.views.HostGroups(ctx)
+	if err != nil {
+		httpjson.InternalError(s.log, w, r, err)
+
+		return
+	}
+
+	httpjson.Write(s.log, w, http.StatusOK, body)
+}
+
+// handlePutHostGroupSettings serves PUT /api/v1/host-groups/{group}/settings
+// like PUT /api/v1/settings, on the group's settings layer: a key that is
+// named is replaced, null gives the setting back to the global one, the
+// others stay. The scheduler validates the result over the global settings;
+// what it refuses, the default group included, is a bad request.
+func (s *Handler) handlePutHostGroupSettings(w http.ResponseWriter, r *http.Request, u *authz.User) {
+	ctx, ok := s.authz.Allow(w, r, u, &authz.Requirement{Feature: authz.FeatureAdmin})
+	if !ok {
+		return
+	}
+
+	var patch settingsPatch
+	if err := decodeBody(w, r, &patch); err != nil {
+		s.writeBodyError(w, err)
+
+		return
+	}
+
+	if err := patch.check(jsonNames[fleet.HostGroupSettings](), true, s.opts.Modules.Teams); err != nil {
+		s.writeBodyError(w, err)
+
+		return
+	}
+
+	err := s.opts.Scheduler.PatchHostGroupSettings(ctx, u.Actor, r.PathValue("group"), patch.applyLayer)
+
+	switch {
+	case err == nil:
+	case errors.Is(err, httpjson.ErrBadRequest), errors.Is(err, scheduler.ErrInvalidAction):
+		httpjson.BadRequest(s.log, w, err)
+
+		return
+	default:
+		s.writeSchedulerError(w, r, u, err)
+
+		return
+	}
+
+	s.opts.Notify()
+
+	body, err := s.views.HostGroups(ctx)
 	if err != nil {
 		httpjson.InternalError(s.log, w, r, err)
 

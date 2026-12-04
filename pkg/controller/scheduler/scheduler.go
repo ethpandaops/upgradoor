@@ -531,6 +531,10 @@ type HostPlan struct {
 	// NotReady says what a host without a lease is not ready for by its last
 	// sync: the node, a probe, or validators that did not attest.
 	NotReady string `json:"notReady,omitempty"`
+	// Busy says what keeps the host busy: a busy check of its own, a
+	// group-scope one of another host of its group, or such a host that is
+	// stale; empty when nothing does.
+	Busy string `json:"busy,omitempty"`
 	// HoldRequests are the hold and release-hold directives the host has not
 	// answered yet, oldest first.
 	HoldRequests []PendingHold `json:"holdRequests,omitempty"`

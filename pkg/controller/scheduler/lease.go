@@ -412,9 +412,10 @@ func failingCheck(st *protocol.SyncRequest) string {
 	return ""
 }
 
-// checkNote says that a health check is not healthy.
+// checkNote says that a health check is not healthy, without its error
+// text, which stays in the host's status: plan strings reach every login.
 func checkNote(c protocol.CheckResult) string {
-	return "check " + c.Name + ": " + cmpOr(c.Error, "not healthy")
+	return "check " + c.Name
 }
 
 // validatorsReady: the host's validators have attestations included on the

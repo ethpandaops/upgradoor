@@ -179,13 +179,17 @@ type hostGroup struct {
 }
 
 // busyCheckReason says what keeps a busy check busy: its name and its
-// error, else its reason.
+// reason, or that it could not run. The error text stays in the host's
+// status: plan strings reach every login.
 func busyCheckReason(b *protocol.BusyState) string {
-	if text := cmpOr(b.Error, b.Reason); text != "" {
-		return b.Name + ": " + text
+	switch {
+	case b.Error != "":
+		return b.Name + ": check failed"
+	case b.Reason != "":
+		return b.Name + ": " + b.Reason
+	default:
+		return b.Name
 	}
-
-	return b.Name
 }
 
 // hostBusy is the reason of the host's first busy check that is busy,

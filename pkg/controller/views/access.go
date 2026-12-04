@@ -17,8 +17,8 @@ import (
 // and its managed containers by image; it loses its OS and kernel, its
 // package counts and inventory, its unmanaged containers, the internals of
 // managed containers that no team of the login owns, its address,
-// certificate and agent, its uptime, resource use and node probes, and its
-// host actions.
+// certificate and agent, its uptime, resource use and node probes, the
+// texts of its busy and health checks, and its host actions.
 //
 // The audit log is reduced the same way, and without the feature admin it
 // leaves out what only the admin pages show: the settings in a settings
@@ -134,6 +134,38 @@ func (a *Access) Summary(sum *HostSummary) HostSummary {
 	out.Actions = []protocol.ActionInfo{}
 	out.Containers = a.containers(sum.Containers)
 	out.Needs = a.needs(sum.Needs)
+	out.Busy, out.Checks = busyWithoutTexts(sum.Busy), checksWithoutErrors(sum.Checks)
+
+	return out
+}
+
+// busyWithoutTexts is the busy checks without their reasons and errors,
+// which the host's scripts write.
+func busyWithoutTexts(in []protocol.BusyState) []protocol.BusyState {
+	if in == nil {
+		return nil
+	}
+
+	out := make([]protocol.BusyState, 0, len(in))
+	for _, b := range in {
+		b.Reason, b.Error = "", ""
+		out = append(out, b)
+	}
+
+	return out
+}
+
+// checksWithoutErrors is the health checks without their error texts.
+func checksWithoutErrors(in []protocol.CheckResult) []protocol.CheckResult {
+	if in == nil {
+		return nil
+	}
+
+	out := make([]protocol.CheckResult, 0, len(in))
+	for _, c := range in {
+		c.Error = ""
+		out = append(out, c)
+	}
 
 	return out
 }
@@ -271,11 +303,7 @@ func (a *Access) Lease(l *fleet.Lease) *fleet.Lease {
 		op.Steps = make([]protocol.Step, 0, len(l.Operation.Steps))
 
 		for _, step := range l.Operation.Steps {
-			if step.Action != nil {
-				result := *step.Action
-				result.Output = ""
-				step.Action = &result
-			}
+			step.Action = withoutOutput(step.Action)
 
 			if !a.ownsNeed(l.Needs, step.NeedID) {
 				step.Error = ""
@@ -284,8 +312,24 @@ func (a *Access) Lease(l *fleet.Lease) *fleet.Lease {
 			op.Steps = append(op.Steps, step)
 		}
 
+		if h := l.Operation.Hooks; h != nil {
+			op.Hooks = &protocol.HookResults{Drain: withoutOutput(h.Drain), Restore: withoutOutput(h.Restore)}
+		}
+
 		out.Operation = &op
 	}
+
+	return &out
+}
+
+// withoutOutput is an action's result without its output; nil for nil.
+func withoutOutput(r *protocol.ActionResult) *protocol.ActionResult {
+	if r == nil {
+		return nil
+	}
+
+	out := *r
+	out.Output = ""
 
 	return &out
 }
@@ -412,14 +456,14 @@ func (a *Access) Audit(in []fleet.AuditEntry) []fleet.AuditEntry {
 }
 
 // adminAuditDetail is the detail of an entry without what only the admin
-// reads: of a settings change the settings it changed, before and after,
-// and not the others; of a fetch of the validator ranges not its error,
+// reads: of a change of the settings or of a host group's settings the
+// settings it changed, before and after, and not the others; of a fetch of the validator ranges not its error,
 // which can name the inventory.
 func adminAuditDetail(e *fleet.AuditEntry) map[string]any {
 	switch {
 	case e.Detail == nil:
 		return nil
-	case e.Target == auditTargetSettings:
+	case e.Target == auditTargetSettings, strings.HasPrefix(e.Target, fleet.AuditTargetHostGroupPrefix):
 		before, after, ok := settingsChange(e.Detail)
 		if !ok {
 			return e.Detail

@@ -235,7 +235,7 @@ func TestHostBusy(t *testing.T) {
 
 	assert.Empty(t, p.hosts["d"].busy)
 	assert.Equal(t, "job: build", p.hosts["c1"].busy, "a busy check of any scope holds back its host")
-	assert.Equal(t, "job: exit status 2", p.hosts["c2"].busy, "its own check first")
+	assert.Equal(t, "job: check failed", p.hosts["c2"].busy, "its own check first, without the error text")
 	assert.Equal(t, "job: build (on c1)", p.hosts["c3"].busy)
 	assert.Equal(t, "job: build (on c1)", p.hostGroups["ci"].busy)
 	assert.Empty(t, p.hosts["s1"].busy)

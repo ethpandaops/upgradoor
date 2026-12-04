@@ -61,6 +61,7 @@ func (s *Handler) actions() map[string]UserHandler {
 		// Whoever may approve the rollout: see allowApproval.
 		"ignore-gate":   s.handleIgnoreGate,
 		"ignore-budget": s.handleIgnoreBudget,
+		"ignore-window": s.handleIgnoreWindow,
 		"approve-lease": s.handleApproveLease,
 	}
 

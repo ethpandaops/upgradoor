@@ -218,6 +218,7 @@ func TestPublicHosts(t *testing.T) {
 				Image: "sigp/lighthouse:unstable", Digest: "sha256:c2c2", Revision: "rev-lh-c2c2",
 			},
 		},
+		{Name: controllertest.HostSnapshotter},
 	}}, controllertest.DecodeJSON[views.PublicHosts](t, rec))
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,9 +36,9 @@ func TestHosts(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	hosts := controllertest.DecodeJSON[views.Hosts](t, rec).Hosts
-	require.Len(t, hosts, 3)
+	require.Len(t, hosts, 4)
 
-	boot, one, two := hosts[0], hosts[1], hosts[2]
+	boot, one, two, snap := hosts[0], hosts[1], hosts[2], hosts[3]
 
 	assert.Equal(t, "bootnode-1", boot.Name)
 	assert.Equal(t, []string{"bootnode"}, boot.Roles)
@@ -64,6 +65,13 @@ func TestHosts(t *testing.T) {
 	assert.Equal(t, "lighthouse-geth-2", two.Name)
 	assert.True(t, two.Stale)
 	assert.Empty(t, two.Needs)
+	assert.Empty(t, two.Group)
+
+	assert.Equal(t, controllertest.HostSnapshotter, snap.Name)
+	assert.Equal(t, controllertest.HostGroupSnapshotter, snap.Group)
+	assert.Equal(t, "lock: check failed", snap.Plan.Busy)
+	assert.Equal(t, 2, snap.ChecksTotal)
+	assert.Equal(t, []string{"api"}, snap.ChecksFailing)
 
 	// Lists are [] and never null, also for a host without a status.
 	var raw struct {
@@ -840,7 +848,8 @@ func TestHostDetailsFeature(t *testing.T) {
 
 	paths := []string{
 		"/api/v1/hosts", "/api/v1/hosts/lighthouse-geth-1", "/api/v1/hosts/lighthouse-geth-2",
-		"/api/v1/hosts/bootnode-1", "/api/v1/rollouts", "/api/v1/audit", "/api/v1/images",
+		"/api/v1/hosts/bootnode-1", "/api/v1/hosts/" + controllertest.HostSnapshotter,
+		"/api/v1/rollouts", "/api/v1/audit", "/api/v1/images",
 		"/api/v1/clients", "/api/v1/clients/" + controllertest.SecretOwnerEL + "/hosts",
 		"/api/v1/clients/" + controllertest.SecretOwnerCL + "/hosts", "/api/v1/plan",
 		"/api/v1/slots?window=600",
@@ -922,10 +931,18 @@ func TestHostDetailsFeature(t *testing.T) {
 		full := provider.Grant(t, "+upgradoor:details:audit")
 
 		raw := read("/api/v1/hosts/lighthouse-geth-1", full)
+		snapshotter := []string{controllertest.SecretBusyError, controllertest.SecretCheckError}
+
 		for _, secret := range controllertest.HostDetailSecrets {
-			if secret != controllertest.SecretBootID && secret != controllertest.SecretAddr6 {
+			if secret != controllertest.SecretBootID && secret != controllertest.SecretAddr6 &&
+				!slices.Contains(snapshotter, secret) {
 				assert.Contains(t, raw, secret)
 			}
+		}
+
+		raw = read("/api/v1/hosts/"+controllertest.HostSnapshotter, full)
+		for _, secret := range snapshotter {
+			assert.Contains(t, raw, secret)
 		}
 
 		assert.Contains(t, read("/api/v1/audit", full), controllertest.SecretCertHash)

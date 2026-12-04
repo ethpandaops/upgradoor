@@ -118,7 +118,7 @@ func TestReadinessRoot(t *testing.T) {
 		"check": {
 			node: func(*protocol.NodeHealth) {}, live: 4,
 			checks:  []protocol.CheckResult{{Name: "a", Healthy: true}, {Name: "b", Error: "down"}},
-			unready: "check b: down",
+			unready: "check b",
 		},
 		"unbound group without attestations": {node: func(*protocol.NodeHealth) {}, live: 0, unbound: true},
 	} {
@@ -236,7 +236,7 @@ func TestCompareBaseline(t *testing.T) {
 			protocol.CheckResult{Name: "sync", Error: "stalled"})
 
 		worse, _ = p.compareBaseline(l, p.hosts["h"], noPeers)
-		assert.Equal(t, "check sync: stalled, healthy before", worse)
+		assert.Equal(t, "check sync, healthy before", worse)
 	})
 
 	t.Run("validators", func(t *testing.T) {
@@ -305,7 +305,7 @@ func TestNoWorseWithACheckFailingBefore(t *testing.T) {
 
 	b.step()
 	require.NotNil(t, b.lease("s"))
-	require.Equal(t, "check snapshot: behind", b.lease("s").Baseline.Unready)
+	require.Equal(t, "check snapshot", b.lease("s").Baseline.Unready)
 	require.Equal(t, []string{"snapshot"}, b.lease("s").Baseline.FailingChecks)
 
 	b.verifyFor("s", 17*time.Minute)

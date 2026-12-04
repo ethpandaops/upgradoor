@@ -3,7 +3,9 @@ package views
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
@@ -80,6 +82,7 @@ func Summarize(
 ) HostSummary {
 	sum := HostSummary{
 		Name:       host.Name,
+		Group:      host.Group,
 		Roles:      NonNil(host.Roles),
 		Validators: host.Weight(),
 		LastSeen:   host.LastSeen,
@@ -108,6 +111,8 @@ func Summarize(
 		sum.Verbs = NonNil(status.Verbs)
 		sum.Needs = NonNil(status.Needs)
 		sum.Actions = NonNil(status.Actions)
+		sum.Busy = status.Busy
+		sum.Checks = status.Checks
 	}
 
 	if plan != nil {
@@ -123,7 +128,7 @@ func Summarize(
 // Listing is the row of a host in the host list.
 func Listing(sum *HostSummary) HostListing {
 	out := HostListing{
-		Name: sum.Name, Roles: sum.Roles, Validators: sum.Validators, LastSeen: sum.LastSeen,
+		Name: sum.Name, Group: sum.Group, Roles: sum.Roles, Validators: sum.Validators, LastSeen: sum.LastSeen,
 		Stale: sum.Stale, AgentVersion: sum.AgentVersion,
 		AgentProtocol: sum.AgentProtocol, Incompatible: sum.Incompatible,
 		Containers: make([]ContainerListing, 0, len(sum.Containers)),
@@ -143,6 +148,14 @@ func Listing(sum *HostSummary) HostListing {
 
 	for i := range sum.Needs {
 		out.Needs = append(out.Needs, NeedListing{Kind: sum.Needs[i].Kind})
+	}
+
+	out.ChecksTotal = len(sum.Checks)
+
+	for i := range sum.Checks {
+		if !sum.Checks[i].Healthy {
+			out.ChecksFailing = append(out.ChecksFailing, sum.Checks[i].Name)
+		}
 	}
 
 	return out
@@ -228,10 +241,26 @@ func (v *Views) Rollouts(ctx context.Context, limit int) (*Rollouts, error) {
 		return nil, err
 	}
 
+	layers, err := v.opts.Scheduler.HostGroupSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// The effective settings of each host group a rollout belongs to.
+	effective := map[string]*fleet.Settings{"": &settings}
+
 	view := func(r *fleet.Rollout) *RolloutView {
-		out := &RolloutView{Rollout: *r, Policy: settings.RolloutPolicy(r)}
+		set, ok := effective[r.HostGroup]
+		if !ok {
+			layer := layers[r.HostGroup]
+			s := settings.For(&layer)
+			set = &s
+			effective[r.HostGroup] = set
+		}
+
+		out := &RolloutView{Rollout: *r, Policy: set.RolloutPolicy(r)}
 		if r.Kind == fleet.RolloutGroup {
-			_, out.PolicySource = settings.GroupPolicy(r)
+			_, out.PolicySource = set.GroupPolicy(r)
 		}
 
 		return out
@@ -261,6 +290,56 @@ func (v *Views) Rollouts(ctx context.Context, limit int) (*Rollouts, error) {
 	}
 
 	return out, nil
+}
+
+// HostGroups builds the settings of every host group that has hosts or a
+// settings layer.
+func (v *Views) HostGroups(ctx context.Context) (*HostGroups, error) {
+	hosts, err := v.opts.Store.ListHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	settings, err := v.opts.Scheduler.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	layers, err := v.opts.Scheduler.HostGroupSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	members := make(map[string][]*fleet.Host, len(layers)+1)
+	for _, host := range hosts {
+		members[host.Group] = append(members[host.Group], host)
+	}
+
+	for name := range layers {
+		if _, ok := members[name]; !ok {
+			members[name] = nil
+		}
+	}
+
+	out := &HostGroups{Groups: make([]HostGroupView, 0, len(members))}
+
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		layer := layers[name]
+		out.Groups = append(out.Groups, HostGroupView{
+			Name: name, Settings: layer, Effective: settings.For(&layer), Kinds: FleetKinds(members[name]),
+		})
+	}
+
+	return out, nil
+}
+
+// NewHostGroupEffective is what a host group's header shows of its
+// effective settings.
+func NewHostGroupEffective(s *fleet.Settings) HostGroupEffective {
+	return HostGroupEffective{
+		PolicyImage: s.PolicyImage, PolicyPackages: s.PolicyPackages, PolicyReboot: s.PolicyReboot,
+		MaxLeasedPercent: s.MaxLeasedPercent, Canary: s.Canary, GrantWindow: s.GrantWindow,
+	}
 }
 
 // Plan returns the last plan in the form the API serves it, or an empty one
@@ -302,7 +381,8 @@ func (v *Views) Plan() scheduler.Plan {
 	case !scrub.none():
 		out.Hosts = make(map[string]scheduler.HostPlan, len(plan.Hosts))
 
-		for name, hp := range plan.Hosts {
+		for name := range plan.Hosts {
+			hp := plan.Hosts[name]
 			hp.Reason = scrub.waitReason(hp.Reason)
 			out.Hosts[name] = hp
 		}
