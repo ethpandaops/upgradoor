@@ -15,6 +15,7 @@ function rollout(p: Partial<Rollout>): Rollout {
     force: false,
     ignoreBudget: false,
     ignoreGate: false,
+    ignoreWindow: false,
     createdBy: 'scheduler',
     createdAt: '2026-11-20T10:00:00Z',
     updatedAt: '2026-11-20T10:00:00Z',

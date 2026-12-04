@@ -31,6 +31,7 @@ func newKeygenCmd() *cobra.Command {
 	var (
 		seedFile  string
 		network   string
+		group     string
 		hostname  string
 		publicKey string
 	)
@@ -45,8 +46,8 @@ func newKeygenCmd() *cobra.Command {
 			"                       --" + seedFlag + " or " + seedEnv + "\n" +
 			"  the controller seed  controller answers: controller-pubkey\n" +
 			"                       --" + controllerSeedFlag + " or " + controllerSeedEnv + "\n\n" +
-			"The public keys do not depend on the network: the network is a claim of\n" +
-			"each host certificate and each answer.\n\n" +
+			"The public keys do not depend on the network (the fleet name): it is a claim\n" +
+			"of each host certificate and each answer.\n\n" +
 			"A command reads only its own seed and refuses the other one's flag. Neither\n" +
 			"seed is ever taken from an argument. Both are used as raw bytes, exactly as\n" +
 			"stored in sops (a single trailing newline of a seed file is dropped), and\n" +
@@ -145,9 +146,10 @@ func newKeygenCmd() *cobra.Command {
 		Short: "Print a host's certificate (the content of /etc/upgradoor/host.crt)",
 		Long: "Print the certificate of a host's public key (the output of upgradoor key on\n" +
 			"the host), the content of /etc/upgradoor/host.crt.\n\n" +
-			"The certificate names the host, its network and its public key. The\n" +
-			"controller takes the host's validators from the validator ranges inventory\n" +
-			"by this name.",
+			"The certificate names the host, its network (the fleet name: the controller's\n" +
+			"fleet.name), its optional host group and its public key. Without --group the\n" +
+			"host is in the default group. The controller takes the host's validators\n" +
+			"from the validator ranges inventory by the hostname.",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if network == "" {
@@ -165,7 +167,7 @@ func newKeygenCmd() *cobra.Command {
 			}
 
 			cert, err := identity.IssueCertificate(s, pub, identity.CertificateSpec{
-				Network: network, Hostname: hostname,
+				Network: network, Hostname: hostname, Group: group,
 			})
 			if err != nil {
 				return err
@@ -176,7 +178,8 @@ func newKeygenCmd() *cobra.Command {
 			return err
 		},
 	}
-	hostCert.Flags().StringVar(&network, "network", "", "network name (required)")
+	hostCert.Flags().StringVar(&network, "network", "", "fleet name (required)")
+	hostCert.Flags().StringVar(&group, "group", "", "host group (optional; default group if empty)")
 	hostCert.Flags().StringVar(&hostname, "hostname", "", "inventory hostname (required)")
 	hostCert.Flags().StringVar(&publicKey, "public-key", "", "the host's public key (required)")
 
@@ -186,7 +189,8 @@ func newKeygenCmd() *cobra.Command {
 		Use:   "verify-cert",
 		Short: "Verify a host certificate read from standard input and print its claims (no seed needed)",
 		Long: "Verify a host certificate read from standard input against a signer public key\n" +
-			"and print its hostname, network and public key as JSON. Needs no seed.",
+			"and print its hostname, network (fleet name), host group and public key as\n" +
+			"JSON. Needs no seed.",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			info, err := identity.ReadCertificate(c.InOrStdin(), signerKey, network)
@@ -197,7 +201,7 @@ func newKeygenCmd() *cobra.Command {
 			return json.NewEncoder(c.OutOrStdout()).Encode(info)
 		},
 	}
-	verify.Flags().StringVar(&network, "network", "", "network name (required)")
+	verify.Flags().StringVar(&network, "network", "", "fleet name (required)")
 	verify.Flags().StringVar(&signerKey, "signer-public-key", "", "signer public key (required)")
 
 	cmd.AddCommand(signer, controllerPub, hostCert, verify)

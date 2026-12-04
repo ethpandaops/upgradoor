@@ -70,6 +70,9 @@ function changed(e: AuditEntry): string[] {
 
 const onSettings = (e: AuditEntry) => e.target === 'settings';
 
+/** groupName is a host group for people: the default host group is the empty name. */
+const groupName = (v: unknown) => str(v) ?? 'default';
+
 const F = (key: string, label: string, kind: ValueKind = 'text'): FieldSpec => ({ key, label, kind });
 
 const REASON = F('reason', 'Reason', 'quote');
@@ -200,6 +203,12 @@ export function auditRenderers(settingsLabels: ReadonlyMap<string, string> = new
       summary: reason,
       fields: [REASON],
     },
+    'action.ignore-window': {
+      title: () => 'Let the rollout ignore the grant window',
+      tone: warned,
+      summary: reason,
+      fields: [REASON],
+    },
     'action.skip': {
       title: e => `Skipped ${plural(strings(d(e, 'hosts')).length, 'host')}`,
       summary: e => [hostList(strings(d(e, 'hosts')), 3), reason(e)].filter(Boolean).join(' · '),
@@ -318,6 +327,13 @@ export function auditRenderers(settingsLabels: ReadonlyMap<string, string> = new
       fields: [REASON],
       changeLabel: key => (key === 'armedAt' ? 'Armed at' : key),
     },
+    'hostgroup.settings.update': {
+      // The target is hostgroup:<name>.
+      title: e => `Changed the settings of group ${(e.target ?? '').replace(/^hostgroup:/, '')}`,
+      summary: settingsSummary,
+      fields: [REASON],
+      changeLabel: settingsChange,
+    },
     'sources.validator-ranges.refresh': {
       title: () => 'Refreshed the validator ranges',
       tone: e => (str(d(e, 'error')) ? 'danger' : undefined),
@@ -341,6 +357,16 @@ export function auditRenderers(settingsLabels: ReadonlyMap<string, string> = new
       title: () => 'Certificate changed',
       tone: warned,
       fields: [F('remoteAddr', 'From', 'mono')],
+    },
+    'host.group-changed': {
+      title: () => 'Host group changed',
+      tone: warned,
+      summary: e => {
+        const change = changeOf(e.detail) as { before?: { group?: unknown }; after?: { group?: unknown } } | null;
+        return change ? `${groupName(change.before?.group)} → ${groupName(change.after?.group)}` : undefined;
+      },
+      fields: [F('remoteAddr', 'From', 'mono')],
+      changeLabel: key => (key === 'group' ? 'Group' : key),
     },
     'action.forget': { title: () => 'Forgot the host', tone: failed, summary: reason, fields: [REASON] },
     'action.forget.failed': {

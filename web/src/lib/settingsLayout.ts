@@ -17,6 +17,7 @@ export type SettingKey = keyof Settings;
 /**
  * kinds, teams and actions are policies per name (container kind, team,
  * host action), held as the JSON text of an object of name to policy.
+ * window is a grant window, held as the JSON text of its object.
  */
 export type FieldKind =
   | 'percent'
@@ -27,7 +28,8 @@ export type FieldKind =
   | 'switch'
   | 'kinds'
   | 'teams'
-  | 'actions';
+  | 'actions'
+  | 'window';
 
 export interface FieldSpec {
   key: SettingKey;
@@ -91,7 +93,7 @@ export const POLICY_LABEL: Record<Policy, string> = { auto: 'Automatic', manual:
 const POLICY_TEXT = POLICIES.map(p => `${p}: ${POLICY_MEANING[p]}`).join('; ');
 
 const CANARY_HINT =
-  'Pause a rollout of this kind when its first host (the canary) is ready, until a person resumes it. It applies under either policy: a manual rollout pauses after its canary once it is approved.';
+  'Pause a rollout of this kind when its first host (the canary) is ready, until a person resumes it. It applies under either policy: a manual rollout pauses after its canary once it is approved. Never while Canary is off.';
 
 const canary = (key: SettingKey, kind: string, what: string): FieldSpec => ({
   key,
@@ -249,6 +251,29 @@ export const AREAS: readonly AreaSpec[] = [
             range: '0 to 100 %',
             help: 'Share of the hosts updating exporters and sidecars at once.',
             hint: 'Share of the hosts that may update independent containers (exporters, sidecars) at once, at least one. That work has no gate and no validator budget, and counts for no other limit.',
+          },
+          {
+            key: 'canary',
+            label: 'Canary',
+            kind: 'switch',
+            help: 'One host of a rollout goes first, alone, before the rest.',
+            hint: 'A rollout sends one host (the canary) alone until its first success; then the rest follow within the limits above. Off, a rollout has no canary stage and never pauses after one.',
+          },
+        ],
+      },
+      {
+        id: 'window',
+        title: 'Grant window',
+        about:
+          'When new leases are granted, as a weekly schedule in UTC. While it is closed nothing new is granted; open leases finish.',
+        fields: [
+          {
+            key: 'grantWindow',
+            label: 'Grant window',
+            kind: 'window',
+            range: 'up to 32 spans, each on at least one day, starting at HH:MM UTC, lasting 15m to 24h',
+            help: 'Without a span it is always open.',
+            hint: 'The spans in which the scheduler grants new leases. A span opens at its start on each of its days and may run past midnight. Without a span the window is always open. A person can let one rollout ignore a closed window.',
           },
         ],
       },

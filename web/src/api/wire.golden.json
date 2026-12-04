@@ -817,6 +817,7 @@
      "force": false,
      "ignoreBudget": false,
      "ignoreGate": false,
+     "ignoreWindow": false,
      "createdBy": "",
      "createdAt": "0001-01-01T00:00:00Z",
      "updatedAt": "0001-01-01T00:00:00Z",
@@ -857,6 +858,7 @@
      "force": false,
      "ignoreBudget": false,
      "ignoreGate": false,
+     "ignoreWindow": false,
      "createdBy": "",
      "createdAt": "0001-01-01T00:00:00Z",
      "updatedAt": "0001-01-01T00:00:00Z",
@@ -990,9 +992,11 @@
     "pauseAfterCanaryImage": false,
     "pauseAfterCanaryPackages": false,
     "pauseAfterCanaryReboot": false,
+    "canary": true,
     "readyPeerShare": 0,
     "lookupInterval": "5m0s",
-    "paused": false
+    "paused": false,
+    "grantWindow": {}
    },
    "defaults": {
     "maxUnavailablePercent": 10,
@@ -1017,9 +1021,11 @@
     "pauseAfterCanaryImage": false,
     "pauseAfterCanaryPackages": false,
     "pauseAfterCanaryReboot": false,
+    "canary": true,
     "readyPeerShare": 0,
     "lookupInterval": "5m0s",
-    "paused": false
+    "paused": false,
+    "grantWindow": {}
    },
    "kinds": [
     "el",
@@ -1139,7 +1145,7 @@
    ]
   },
   "t": 1794657600,
-  "v": "2de45e4d320c"
+  "v": "57aabdcad43c"
  },
  "user": {
   "a": {
@@ -2195,6 +2201,7 @@
      "rollout-zz",
      37,
      "reboot",
+     0,
      "reboot",
      0,
      0,
@@ -2216,12 +2223,14 @@
      0,
      0,
      0,
+     0,
      49
     ],
     [
      "rollout-geth",
      51,
      "unit:el#qq-stealth-el-team@k1",
+     0,
      "geth",
      11,
      "qq-stealth-el-team",
@@ -2245,6 +2254,7 @@
      0,
      0,
      47,
+     0,
      0,
      0,
      0,
@@ -2360,7 +2370,7 @@
    ]
   },
   "t": 1794657600,
-  "v": "2de45e4d320c"
+  "v": "57aabdcad43c"
  },
  "patch": {
   "c": {
@@ -2778,6 +2788,11 @@
    "target": "rollout"
   },
   {
+   "action": "action.ignore-window",
+   "group": "rollouts",
+   "target": "rollout"
+  },
+  {
    "action": "action.skip",
    "group": "rollouts",
    "target": "rollout"
@@ -2901,6 +2916,11 @@
    "target": "settings"
   },
   {
+   "action": "hostgroup.settings.update",
+   "group": "settings",
+   "target": "settings"
+  },
+  {
    "action": "sources.validator-ranges.refresh",
    "group": "sources",
    "target": "sources"
@@ -2912,6 +2932,11 @@
   },
   {
    "action": "host.certificate-changed",
+   "group": "hosts",
+   "target": "host"
+  },
+  {
+   "action": "host.group-changed",
    "group": "hosts",
    "target": "host"
   },

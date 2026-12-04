@@ -180,3 +180,46 @@ describe('the policy per team', () => {
     expect(validateField(teams, '{"geth":"manual"}')).not.toBeNull();
   });
 });
+
+describe('the grant window', () => {
+  const window = fieldSpec('grantWindow');
+  const span = (days: string, start: string, duration: string) =>
+    `{"spans":[{"days":${JSON.stringify(days.split(' '))},"start":"${start}","duration":"${duration}"}]}`;
+
+  it('is always open by default and says when it opens', () => {
+    expect(toForm(defaultSettings()).grantWindow).toBe('{}');
+    expect(valueText(window, '{}')).toBe('always open');
+    expect(valueText(window, span('mon wed', '02:00', '4h'))).toBe('mon wed 02:00 UTC for 4h');
+  });
+
+  it('takes spans as fleet.GrantWindow.Validate does', () => {
+    expect(validateField(window, span('mon', '23:45', '24h'))).toBeNull();
+    expect(validateField(window, '{"spans":[{"days":[],"start":"02:00","duration":"1h"}]}')).toBe(
+      'span 1 needs at least one day'
+    );
+    expect(validateField(window, span('mon mon', '02:00', '1h'))).toMatch(/^span 1 lists a day/);
+    expect(validateField(window, span('mon', '2:00', '1h'))).toBe('span 1 start must be HH:MM, like 02:30');
+    expect(validateField(window, span('mon', '24:00', '1h'))).not.toBeNull();
+    expect(validateField(window, span('mon', '02:00', '10m'))).toBe('span 1 duration must be between 15m and 24h');
+    expect(validateField(window, '[]')).toBe('must be an object with a list of spans');
+  });
+
+  it('is sent as a whole with the days in week order, and sees the stored form as the same', () => {
+    const stored = {
+      ...defaultSettings(),
+      grantWindow: { spans: [{ days: ['mon' as const], start: '02:00', duration: '4h0m0s' }] },
+    };
+    expect(toForm(stored).grantWindow).toBe(span('mon', '02:00', '4h'));
+    expect(sameValue(window, span('mon', '02:00', '240m'), toForm(stored).grantWindow)).toBe(true);
+
+    const form = { ...toForm(stored), grantWindow: span('fri mon', '02:00', '4h') };
+    expect(changedSettings(form, stored)).toEqual({
+      grantWindow: { spans: [{ days: ['mon', 'fri'], start: '02:00', duration: '4h' }] },
+    });
+    expect(changedSettings({ ...form, grantWindow: '{}' }, stored)).toEqual({ grantWindow: {} });
+  });
+
+  it('finds a controller message about it', () => {
+    expect(errorField('grantWindow: start "2:00" is not HH:MM')).toBe('grantWindow');
+  });
+});

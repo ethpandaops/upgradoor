@@ -254,6 +254,7 @@ export function startHostAction(ctx: HostActionContext, login: Login, body: unkn
     force: false,
     ignoreBudget: false,
     ignoreGate: req.ignoreGate === true,
+    ignoreWindow: false,
     canary: hosts[0]?.name,
     createdBy: ctx.actor,
     createdAt: at(100),

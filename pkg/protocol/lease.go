@@ -38,12 +38,13 @@ type Phase string
 // Operation phases, in order. Done and Failed are terminal.
 const (
 	PhasePulling   Phase = "pulling"   // pulling the images; nothing is stopped yet
-	PhaseDraining  Phase = "draining"  // stopping containers ahead of a reboot
+	PhaseDraining  Phase = "draining"  // drain hook, stopping containers ahead of a reboot
 	PhaseApplying  Phase = "applying"  // upgrading packages, recreating containers
 	PhaseAction    Phase = "action"    // running a configured action
 	PhaseRebooting Phase = "rebooting" // reboot issued; persisted before it
 	PhaseStarting  Phase = "starting"  // containers starting (after a reboot too)
 	PhaseVerifying Phase = "verifying" // containers must stay up, probes answer
+	PhaseRestoring Phase = "restoring" // restore hook, after a drain hook ran
 	PhaseDone      Phase = "done"
 	PhaseFailed    Phase = "failed"
 )
@@ -104,6 +105,15 @@ type Operation struct {
 	// Pull is the image pull in flight while the phase is pulling. Older
 	// agents omit it.
 	Pull *PullProgress `json:"pull,omitempty"`
+	// Hooks are how the drain and restore hooks ended.
+	Hooks *HookResults `json:"hooks,omitempty"`
+}
+
+// HookResults are the runs of an operation's hooks; a hook that did not run
+// is absent.
+type HookResults struct {
+	Drain   *ActionResult `json:"drain,omitempty"`
+	Restore *ActionResult `json:"restore,omitempty"`
 }
 
 // PullProgress is how far one image pull got. The byte and layer counts

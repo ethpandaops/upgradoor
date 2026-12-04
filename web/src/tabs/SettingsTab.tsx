@@ -30,6 +30,7 @@ import {
 } from '../lib/settingsForm';
 import { AREAS, type SectionSpec } from '../lib/settingsLayout';
 import { ActionPolicies } from './ActionPolicies';
+import { GrantWindowEditor } from './GrantWindowEditor';
 import { ImagePolicyMatrix } from './ImagePolicyMatrix';
 import { FieldLabel, FieldRow, Mark, PolicySwitch, Problem, type FieldState } from './settingsParts';
 
@@ -359,6 +360,8 @@ function SectionCard({
             }
             case 'actions':
               return <ActionPolicies key={spec.key} spec={spec} state={field(spec.key)} />;
+            case 'window':
+              return <GrantWindowEditor key={spec.key} spec={spec} state={field(spec.key)} />;
             default:
               return <SettingRow key={spec.key} spec={spec} state={field(spec.key)} id={id} />;
           }
@@ -462,7 +465,8 @@ function Control({ id, helpId, spec, state }: { id: string; helpId: string; spec
     case 'actions':
     case 'kinds':
     case 'teams':
-      // The policies per name have editors of their own.
+    case 'window':
+      // The policies per name and the grant window have editors of their own.
       return null;
     case 'switch':
       return (

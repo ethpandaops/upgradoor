@@ -90,6 +90,27 @@ describe('auditRenderers', () => {
     expect(r.summary?.(unknown)).toBe('end unknown');
   });
 
+  it('reads the host group entries', () => {
+    const r = (e: AuditEntry) => renderers[e.action] ?? FALLBACK;
+
+    const settings = entry(
+      'hostgroup.settings.update',
+      { before: { paused: false }, after: { paused: true }, reason: 'snapshot due' },
+      'hostgroup:snapshotter'
+    );
+    expect(r(settings).title(settings)).toBe('Changed the settings of group snapshotter');
+    expect(r(settings).summary?.(settings)).toBe('Global pause · snapshot due');
+
+    const moved = entry('host.group-changed', { before: {}, after: { group: 'runners' } });
+    expect(r(moved).title(moved)).toBe('Host group changed');
+    expect(r(moved).summary?.(moved)).toBe('default → runners');
+    expect(r(moved).changeLabel?.('group')).toBe('Group');
+
+    const window = entry('action.ignore-window', { reason: 'urgent fix' }, 'ro-1');
+    expect(r(window).title(window)).toBe('Let the rollout ignore the grant window');
+    expect(r(window).tone?.(window)).toBe('warning');
+  });
+
   it('humanizes names', () => {
     expect(humanize('debug.pprof')).toBe('Pprof');
     expect(humanize('action.mark-offline')).toBe('Mark offline');

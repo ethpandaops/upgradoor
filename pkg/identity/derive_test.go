@@ -53,6 +53,7 @@ func TestVectors(t *testing.T) {
 			cert, err := VerifyCertificate(signer, v.Network, v.Certificate)
 			require.NoError(t, err)
 			assert.Equal(t, v.Hostname, cert.Subject)
+			assert.Equal(t, v.Group, cert.Group)
 			assert.Equal(t, v.HostPublicKey, cert.Cnf.JWK.Pub)
 			assert.Equal(t, v.CertificateHash, cert.Hash)
 
@@ -101,6 +102,7 @@ type vector struct {
 	Seed     string `json:"seed"`
 	Network  string `json:"network"`
 	Hostname string `json:"hostname"`
+	Group    string `json:"group,omitempty"`
 	// HostKey is the host's key, generated on the host.
 	HostKey string `json:"hostKey"`
 	// ControllerSeed is the controller seed, a secret of its own: the
@@ -148,6 +150,7 @@ func (v *vector) compute() error {
 	cert, err := IssueCertificate(seed, PublicKey(host), CertificateSpec{
 		Network:  v.Network,
 		Hostname: v.Hostname,
+		Group:    v.Group,
 	})
 	if err != nil {
 		return err
@@ -248,6 +251,14 @@ func vectorInputs() []vector {
 			ProofClaims: proof("net.with.dots.example"),
 			ProofBody:   "x",
 			AnswerBody:  "x",
+		},
+		{
+			Name: "host-group", Seed: seedA, ControllerSeed: ctrlSeedA,
+			Network: "core-infra", Hostname: "snapshotter-mainnet-1", Group: "snapshotter-mainnet",
+			HostKey:     "TRHKRWYeBvvfyqcn8ggjYUSqoCJml0Jy7sRsFYdHZ2o",
+			ProofClaims: proof("core-infra.ethpandaops.io"),
+			ProofBody:   `{"protocolVersion":1}`,
+			AnswerBody:  answerA,
 		},
 	}
 }

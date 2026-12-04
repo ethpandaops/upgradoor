@@ -1,5 +1,5 @@
 {
- "version": "2de45e4d320c",
+ "version": "57aabdcad43c",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -648,6 +648,20 @@
     "omit": true
    }
   ],
+  "HookResults": [
+   {
+    "n": "drain",
+    "t": "o",
+    "of": "ActionResult",
+    "omit": true
+   },
+   {
+    "n": "restore",
+    "t": "o",
+    "of": "ActionResult",
+    "omit": true
+   }
+  ],
   "HostHold": [
    {
     "n": "holder",
@@ -1255,6 +1269,12 @@
     "t": "o",
     "of": "PullProgress",
     "omit": true
+   },
+   {
+    "n": "hooks",
+    "t": "o",
+    "of": "HookResults",
+    "omit": true
    }
   ],
   "OverrideNeed": [
@@ -1644,6 +1664,11 @@
     "t": "s"
    },
    {
+    "n": "hostGroup",
+    "t": "s",
+    "omit": true
+   },
+   {
     "n": "title",
     "t": "s"
    },
@@ -1711,6 +1736,10 @@
    },
    {
     "n": "ignoreGate",
+    "t": "b"
+   },
+   {
+    "n": "ignoreWindow",
     "t": "b"
    },
    {

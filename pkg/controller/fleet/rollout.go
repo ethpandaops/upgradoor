@@ -106,6 +106,9 @@ type Rollout struct {
 	//   local:<host>:<digest of the IDs of the host's local needs>
 	//   action:<action name>
 	Key string `json:"key"`
+	// HostGroup is the host group whose hosts the rollout serves; empty is
+	// the default host group.
+	HostGroup string `json:"hostGroup,omitempty"`
 	// Title is a one-line description for people.
 	Title string `json:"title"`
 
@@ -144,6 +147,9 @@ type Rollout struct {
 	// any of its reasons. Budget, host limit and order still apply. Only a
 	// person sets it; audited.
 	IgnoreGate bool `json:"ignoreGate"`
+	// IgnoreWindow lets the rollout's leases pass a closed grant window.
+	// IgnoreBudget does not imply it. Only a person sets it; audited.
+	IgnoreWindow bool `json:"ignoreWindow"`
 	// Canary is the host that goes alone until the rollout has its first
 	// success. Empty for a forced rollout and for a rollout with a single
 	// member. A rollout whose broken hosts went first has none until the

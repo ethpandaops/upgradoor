@@ -18,6 +18,9 @@ import (
 // certificate has talked to the controller.
 type Host struct {
 	Name string `json:"name"`
+	// Group is the host group of the certificate last presented; empty is
+	// the default host group.
+	Group string `json:"group,omitempty"`
 	// CertHash is the hash of the certificate last presented. A change is
 	// audited, not rejected.
 	CertHash string `json:"certHash"`
@@ -26,7 +29,7 @@ type Host struct {
 	// assigns none. They are the host's weight and the validators whose
 	// attestations are tracked for it.
 	Validators []identity.ValidatorRange `json:"validators,omitempty"`
-	// Roles are copied from the certificate.
+	// Roles are the roles the last sync reported.
 	Roles []string `json:"roles"`
 
 	FirstSeen time.Time `json:"firstSeen"`

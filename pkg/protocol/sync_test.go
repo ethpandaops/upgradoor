@@ -14,6 +14,13 @@ func TestImpactHeavier(t *testing.T) {
 	assert.False(t, Impact("slot").Valid())
 }
 
+func TestBusyScopeValid(t *testing.T) {
+	assert.True(t, BusyScopeHost.Valid())
+	assert.True(t, BusyScopeGroup.Valid())
+	assert.False(t, BusyScope("").Valid())
+	assert.False(t, BusyScope("fleet").Valid())
+}
+
 func TestNodeHealthSynced(t *testing.T) {
 	el := func(mod func(*ELHealth)) *ELHealth {
 		h := &ELHealth{Reachable: true, Peers: 5}

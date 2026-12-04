@@ -55,6 +55,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	assert.Equal(t, "upgradoor", want.Auth.Service)
 	assert.Zero(t, want.Store.AuditRetention)
 	assert.False(t, want.UI.Pprof)
+	assert.True(t, want.Modules.Teams)
 
 	for _, path := range []string{"", writeConfig(t, ""), writeConfig(t, "# nothing\n")} {
 		cfg, err := LoadConfig(path, nil)
@@ -128,7 +129,7 @@ func TestLoadConfigStrict(t *testing.T) {
 
 	for _, set := range []string{
 		"nokey", "=1", "listen=:9090", "auth.provider=x", "auth=x", "server.listen.x=1", "settingDefaults.a.b=1",
-		"deployWindow=30", "agents.allowInsecureHttp=maybe",
+		"deployWindow=30", "agents.allowInsecureHttp=maybe", "modules=x", "modules.teams=maybe", "fleet.nam=x",
 	} {
 		_, err := LoadConfig("", []string{set})
 		require.Error(t, err, set)
@@ -156,8 +157,16 @@ func TestLoadConfigSet(t *testing.T) {
 		`settingDefaults.policyKinds={"cl": "auto"}`,
 		"store.auditRetention=48h",
 		"network.name=testnet-devnet-1",
+		"fleet.name=core-infra",
+		"modules.teams=false",
+		"network.hostGroups=snapshotter-hoodi, validators",
 	})
 	require.NoError(t, err)
+
+	assert.Equal(t, "core-infra", cfg.Fleet.Name)
+	assert.Equal(t, "core-infra", cfg.FleetName())
+	assert.False(t, cfg.Modules.Teams)
+	assert.Equal(t, []string{"snapshotter-hoodi", "validators"}, cfg.Network.HostGroups)
 
 	assert.Equal(t, "testnet-devnet-1", cfg.Network.Name, "the last --set wins")
 	assert.Equal(t, "other", cfg.Auth.Service, "the file stays where --set does not reach")
@@ -243,20 +252,49 @@ func TestConfigValidate(t *testing.T) {
 	profiled.UI.Pprof = true
 	require.NoError(t, profiled.Validate())
 
+	fleetOnly := validConfig(t)
+	fleetOnly.Network = NetworkConfig{}
+	fleetOnly.Fleet.Name = "core-infra"
+	require.NoError(t, fleetOnly.Validate())
+	assert.False(t, fleetOnly.Network.Enabled())
+	assert.False(t, fleetOnly.Network.Binds(""))
+
+	assert.Equal(t, "testnet-devnet-0", validConfig(t).FleetName(), "network.name stands in for fleet.name")
+
+	grouped := validConfig(t)
+	grouped.Fleet.Name = "core-infra"
+	grouped.Network.Name = "hoodi"
+	grouped.Network.HostGroups = []string{"validators"}
+	require.NoError(t, grouped.Validate())
+	assert.Equal(t, "core-infra", grouped.FleetName())
+	assert.True(t, grouped.Network.Binds("validators"))
+	assert.False(t, grouped.Network.Binds("runners"))
+	assert.False(t, grouped.Network.Binds(""))
+	assert.True(t, validConfig(t).Network.Binds("any"), "no host groups binds all")
+
 	for name, tc := range map[string]struct {
 		change func(c *Config)
 		key    string
 	}{
-		"no network":         {func(c *Config) { c.Network.Name = "" }, "network.name: is required"},
-		"bad network":        {func(c *Config) { c.Network.Name = "Not A Name" }, "network.name: "},
-		"no listen":          {func(c *Config) { c.Server.Listen = "" }, "server.listen: is required"},
-		"no data dir":        {func(c *Config) { c.Store.DataDir = "" }, "store.dataDir: is required"},
-		"no signer":          {func(c *Config) { c.Agents.SignerPublicKey = "" }, "agents.signerPublicKey: "},
-		"no seed":            {func(c *Config) { c.Agents.ControllerSeedFile = "" }, "agents.controllerSeedFile: is required"},
-		"seed and unsigned":  {func(c *Config) { c.Agents.AllowUnsignedAnswers = true }, "excludes agents.allowUnsignedAnswers"},
-		"no auth":            {func(c *Config) { c.Auth.ProviderURL = "" }, "auth.providerUrl: is required"},
-		"auth and open":      {func(c *Config) { c.Auth.AllowOpenAPI = true }, "excludes auth.allowOpenApi"},
-		"no beacon":          {func(c *Config) { c.Network.BeaconEndpoints = nil }, "network.beaconEndpoints: "},
+		"no fleet":          {func(c *Config) { c.Network.Name = "" }, "fleet.name: is required"},
+		"bad fleet":         {func(c *Config) { c.Fleet.Name = "Not A Name" }, "fleet.name: "},
+		"bad network":       {func(c *Config) { c.Network.Name = "Not A Name" }, "network.name: "},
+		"no listen":         {func(c *Config) { c.Server.Listen = "" }, "server.listen: is required"},
+		"no data dir":       {func(c *Config) { c.Store.DataDir = "" }, "store.dataDir: is required"},
+		"no signer":         {func(c *Config) { c.Agents.SignerPublicKey = "" }, "agents.signerPublicKey: "},
+		"no seed":           {func(c *Config) { c.Agents.ControllerSeedFile = "" }, "agents.controllerSeedFile: is required"},
+		"seed and unsigned": {func(c *Config) { c.Agents.AllowUnsignedAnswers = true }, "excludes agents.allowUnsignedAnswers"},
+		"no auth":           {func(c *Config) { c.Auth.ProviderURL = "" }, "auth.providerUrl: is required"},
+		"auth and open":     {func(c *Config) { c.Auth.AllowOpenAPI = true }, "excludes auth.allowOpenApi"},
+		"ranges no beacon": {func(c *Config) {
+			c.Network.BeaconEndpoints = nil
+			c.Network.ValidatorRangesURL = "https://ranges.example"
+		}, "network.validatorRangesUrl: needs network.beaconEndpoints"},
+		"groups no beacon": {func(c *Config) {
+			c.Network.BeaconEndpoints = nil
+			c.Network.HostGroups = []string{"validators"}
+		}, "network.hostGroups: needs network.beaconEndpoints"},
+		"bad host group":     {func(c *Config) { c.Network.HostGroups = []string{"ok", ""} }, "network.hostGroups[1]: "},
 		"bad beacon":         {func(c *Config) { c.Network.BeaconEndpoints = []string{"beacon"} }, "network.beaconEndpoints[0]: "},
 		"negative window":    {func(c *Config) { c.DeployWindow = -1 }, "deployWindow: "},
 		"long window":        {func(c *Config) { c.DeployWindow = Duration(721 * time.Hour) }, "deployWindow: "},
@@ -285,7 +323,7 @@ func TestConfigValidate(t *testing.T) {
 	require.Error(t, err)
 
 	for _, key := range []string{
-		"server.listen", "store.dataDir", "network.name", "network.beaconEndpoints", "agents.signerPublicKey",
+		"server.listen", "store.dataDir", "fleet.name", "agents.signerPublicKey",
 		"auth.providerUrl",
 	} {
 		assert.ErrorContains(t, err, key+": ")

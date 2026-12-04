@@ -575,6 +575,8 @@ export interface Rollout {
   kind: RolloutKind;
   /** unit:<kind>[#<team>]@<hash of the targets> (unit:/<image>@<hash> for unlabelled containers), packages:<key>, reboot, manual:<id>, local:<host>:<hash>. */
   key: string;
+  /** The host group whose hosts the rollout serves; absent for the default host group. */
+  hostGroup?: string;
   title: string;
   /** The kind and team a group rollout moves (no kind: unlabelled containers; no team: staff's, answering to policyImage), and what it moves them to, sorted. */
   containerKind?: ContainerKind;
@@ -603,6 +605,8 @@ export interface Rollout {
   ignoreBudget: boolean;
   /** ignoreGate: a person let the rollout pass a closed network gate; budget, host limit and order still apply. */
   ignoreGate: boolean;
+  /** ignoreWindow: a person let the rollout pass a closed grant window; ignoreBudget does not imply it. */
+  ignoreWindow: boolean;
   canary?: string;
   createdBy: string;
   createdAt: string;
@@ -615,8 +619,11 @@ export interface Rollout {
   policySource?: PolicySource;
 }
 
-/** fleet.PolicySource: policyClients, policyKinds, policyImage, or deploy: every target is an Ansible deploy (always auto). */
-export type PolicySource = 'client' | 'kind' | 'default' | 'deploy';
+/**
+ * fleet.PolicySource: policyClients, policyKinds, policyImage, deploy: every
+ * target is an Ansible deploy (always auto), or group: the host group's policyImage.
+ */
+export type PolicySource = 'client' | 'kind' | 'default' | 'deploy' | 'group';
 
 /** fleet.LeaseState */
 export type LeaseState = 'granted' | 'running' | 'verifying' | 'released' | 'failed' | 'expired' | 'cancelled';
@@ -799,11 +806,30 @@ export interface Settings {
   pauseAfterCanaryImage: boolean;
   pauseAfterCanaryPackages: boolean;
   pauseAfterCanaryReboot: boolean;
+  /** One host of a rollout goes alone until its first success; off, no canary stage and no pause after one. */
+  canary: boolean;
   /** Share (0–1) of the fleet's median peer count a client must have before a slot is released; 0, the default, is off. */
   readyPeerShare: number;
   /** How often the controller looks a tag up at its registry (Go duration). */
   lookupInterval: string;
   paused: boolean;
+  /** When new leases are granted; no spans is always. */
+  grantWindow: GrantWindow;
+}
+
+/** fleet.WindowSpan's day names. */
+export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+/** fleet.WindowSpan: open at start (UTC "HH:MM") on each of days, for duration (Go duration, 15m to 24h). */
+export interface WindowSpan {
+  days: Weekday[];
+  start: string;
+  duration: string;
+}
+
+/** fleet.GrantWindow: a weekly schedule in UTC; no spans is always open. While closed no new lease is granted. */
+export interface GrantWindow {
+  spans?: WindowSpan[];
 }
 
 // --------------------------------------------------------------- scheduler

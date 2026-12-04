@@ -1761,6 +1761,13 @@ export class MockController {
         continue;
       }
 
+      // The grant window, replaced as a whole; its spans are checked with the form rules below.
+      if (key === 'grantWindow') {
+        if (typeof value !== 'object' || value === null || Array.isArray(value))
+          throw new HttpError(400, 'grantWindow must be an object with a list of spans');
+        continue;
+      }
+
       const spec = specs.get(key);
       if (!spec) throw new HttpError(400, `unknown field "${key}"`);
       if (value === null) throw new HttpError(400, `${key} must not be null`);
@@ -2180,6 +2187,7 @@ export class MockController {
       force: true,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       createdBy: 'scheduler',
       createdAt: now,
       updatedAt: now,
@@ -2418,6 +2426,7 @@ export class MockController {
       force: req.force || !req.staggered,
       ignoreBudget: req.ignoreBudget,
       ignoreGate: req.ignoreGate === true,
+      ignoreWindow: false,
       createdBy: this.actor(),
       createdAt: now,
       updatedAt: now,

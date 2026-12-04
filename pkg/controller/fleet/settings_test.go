@@ -343,3 +343,184 @@ func TestClientPoliciesWith(t *testing.T) {
 	assert.True(t, d.Equal(d.Clone()))
 	assert.False(t, d.Equal(c))
 }
+
+func TestSettingsForHostGroup(t *testing.T) {
+	global := DefaultSettings()
+	global.PolicyClients = ClientPolicies{"el": {"geth": PolicyAuto}}
+	global.PolicyKinds = KindPolicies{"cl": PolicyAuto}
+	global.ActionPolicies = ActionPolicies{"a": PolicyAuto, "b": PolicyManual}
+
+	for _, gs := range []*HostGroupSettings{nil, {}, {ActionPolicies: ActionPolicies{}}} {
+		eff := global.For(gs)
+		assert.True(t, gs.Empty())
+		assert.True(t, eff.Equal(&global))
+		assert.Equal(t, global, eff, "no layer: the global settings")
+	}
+
+	f, d, n, b := 50.0, Duration(5*time.Minute), 7, true
+	manual, auto := PolicyManual, PolicyAuto
+	window := &GrantWindow{Spans: []WindowSpan{{Days: []string{"mon"}, Start: "10:00", Duration: Duration(time.Hour)}}}
+	canary := false
+	gs := &HostGroupSettings{
+		MaxUnavailablePercent: &f, MaxLeasedPercent: &f, MaxIndependentPercent: &f,
+		ReadyStableFor: &d, ReadinessTimeout: &d, MinPeers: &n,
+		PolicyImage: &manual, PolicyPackages: &manual, PolicyReboot: &auto,
+		ActionPolicies:        ActionPolicies{"b": PolicyAuto, "c": PolicyAuto},
+		PauseAfterCanaryImage: &b, PauseAfterCanaryPackages: &b, PauseAfterCanaryReboot: &b,
+		Canary: &canary, Paused: &b, GrantWindow: window,
+	}
+	require.False(t, gs.Empty())
+
+	eff := global.For(gs)
+	want := global
+	want.MaxUnavailablePercent, want.MaxLeasedPercent, want.MaxIndependentPercent = f, f, f
+	want.ReadyStableFor, want.ReadinessTimeout, want.MinPeers = d, d, n
+	want.PolicyImage, want.PolicyPackages, want.PolicyReboot = manual, manual, auto
+	want.PolicyClients, want.PolicyKinds = nil, nil
+	want.ActionPolicies = ActionPolicies{"a": PolicyAuto, "b": PolicyAuto, "c": PolicyAuto}
+	want.PauseAfterCanaryImage, want.PauseAfterCanaryPackages, want.PauseAfterCanaryReboot = b, b, b
+	want.Canary, want.Paused, want.GrantWindow = false, true, *window
+	want.imageFromHostGroup = true
+	assert.Equal(t, want, eff)
+	assert.Equal(t, ActionPolicies{"a": PolicyAuto, "b": PolicyManual}, global.ActionPolicies, "global untouched")
+
+	p, src := eff.ImagePolicy("geth", protocol.KindEL)
+	assert.Equal(t, PolicyManual, p, "the group's policyImage before the client's")
+	assert.Equal(t, PolicySourceHostGroup, src)
+
+	p, src = eff.KindPolicy(protocol.KindCL)
+	assert.Equal(t, PolicyManual, p, "and before the kind's")
+	assert.Equal(t, PolicySourceHostGroup, src)
+	assert.Equal(t, PolicyManual, eff.RolloutPolicy(&Rollout{Kind: RolloutGroup, ContainerKind: protocol.KindEL, Team: "geth"}))
+	assert.Equal(t, PolicyAuto, eff.RolloutPolicy(&Rollout{Kind: RolloutAction, Action: "b"}))
+	assert.False(t, eff.PauseAfterCanaryFor(protocol.NeedImage), "no pause without a canary")
+
+	unmarked := eff
+	unmarked.imageFromHostGroup = false
+	assert.False(t, eff.Equal(&unmarked), "where policyImage comes from counts")
+
+	gs = &HostGroupSettings{PolicyReboot: &auto}
+	eff = global.For(gs)
+	p, src = eff.ImagePolicy("geth", protocol.KindEL)
+	assert.Equal(t, PolicyAuto, p)
+	assert.Equal(t, PolicySourceClient, src, "no group policyImage: the global chain")
+
+	clone := gs.Clone()
+	*clone.PolicyReboot = PolicyManual
+	assert.Equal(t, PolicyAuto, *gs.PolicyReboot, "Clone copies")
+
+	raw, err := json.Marshal(HostGroupSettings{Canary: &canary, ActionPolicies: ActionPolicies{}})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"canary":false}`, string(raw), "only what the group sets")
+}
+
+// A host group's layer is valid when the effective settings are.
+func TestSettingsForHostGroupValidation(t *testing.T) {
+	global := DefaultSettings()
+
+	long, short := Duration(20*time.Minute), Duration(10*time.Minute)
+	eff := global.For(&HostGroupSettings{ReadyStableFor: &long})
+	require.EqualError(t, eff.Validate(), "baselineGrace must be between readyStableFor and readinessTimeout")
+
+	eff = global.For(&HostGroupSettings{ReadinessTimeout: &short})
+	require.EqualError(t, eff.Validate(), "baselineGrace must be between readyStableFor and readinessTimeout")
+
+	sometimes := Policy("sometimes")
+	eff = global.For(&HostGroupSettings{PolicyImage: &sometimes})
+	require.EqualError(t, eff.Validate(), `invalid policy "sometimes"`)
+
+	eff = global.For(&HostGroupSettings{GrantWindow: &GrantWindow{Spans: []WindowSpan{{Start: "10:00"}}}})
+	require.EqualError(t, eff.Validate(), "grantWindow: a span needs at least one day")
+
+	eff = global.For(&HostGroupSettings{ReadyStableFor: &short, GrantWindow: &GrantWindow{}})
+	require.NoError(t, eff.Validate())
+}
+
+func TestGrantWindow(t *testing.T) {
+	// 2026-11-30 is a Monday.
+	at := func(day int, hhmm string) time.Time {
+		tm, err := time.Parse("15:04", hhmm)
+		require.NoError(t, err)
+
+		return time.Date(2026, 11, 30+day, tm.Hour(), tm.Minute(), 0, 0, time.UTC)
+	}
+
+	w := GrantWindow{Spans: []WindowSpan{
+		{Days: []string{"tue", "thu"}, Start: "22:00", Duration: Duration(4 * time.Hour)},
+		{Days: []string{"sun"}, Start: "23:00", Duration: Duration(2 * time.Hour)},
+	}}
+	require.NoError(t, w.Validate())
+
+	for _, tt := range []struct {
+		name string
+		now  time.Time
+		open bool
+		next time.Time
+	}{
+		{"before the first span", at(0, "12:00"), false, at(1, "22:00")},
+		{"at the start", at(1, "22:00"), true, at(3, "22:00")},
+		{"past midnight", at(2, "01:59"), true, at(3, "22:00")},
+		{"at the end", at(2, "02:00"), false, at(3, "22:00")},
+		{"sunday, before", at(6, "22:59"), false, at(6, "23:00")},
+		{"across the week, sunday", at(6, "23:30"), true, at(8, "22:00")},
+		{"across the week, monday", at(7, "00:30"), true, at(8, "22:00")},
+		{"after the week's end", at(7, "01:00"), false, at(8, "22:00")},
+		{"another zone", at(0, "12:00").In(time.FixedZone("x", 3*3600)), false, at(1, "22:00")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.open, w.Open(tt.now))
+
+			next, ok := w.Next(tt.now)
+			require.True(t, ok)
+			assert.Equal(t, tt.next, next)
+		})
+	}
+
+	none := GrantWindow{}
+	assert.True(t, none.Open(at(0, "00:00")), "no spans: always open")
+
+	_, ok := none.Next(at(0, "00:00"))
+	assert.False(t, ok)
+
+	day := []string{"mon"}
+	for msg, sp := range map[string]WindowSpan{
+		"grantWindow: a span needs at least one day":                       {Start: "10:00", Duration: Duration(time.Hour)},
+		`grantWindow: "monday" is not a day (mon..sun) or is listed twice`: {Days: []string{"monday"}, Start: "10:00", Duration: Duration(time.Hour)},
+		`grantWindow: "mon" is not a day (mon..sun) or is listed twice`:    {Days: []string{"mon", "mon"}, Start: "10:00", Duration: Duration(time.Hour)},
+		`grantWindow: start "24:00" is not HH:MM`:                          {Days: day, Start: "24:00", Duration: Duration(time.Hour)},
+		`grantWindow: start "9:00" is not HH:MM`:                           {Days: day, Start: "9:00", Duration: Duration(time.Hour)},
+		"grantWindow: duration must be between 15m and 24h":                {Days: day, Start: "10:00", Duration: Duration(14 * time.Minute)},
+	} {
+		require.EqualError(t, GrantWindow{Spans: []WindowSpan{sp}}.Validate(), msg)
+	}
+
+	full := WindowSpan{Days: day, Start: "00:00", Duration: Duration(MaxWindowDuration)}
+	require.NoError(t, GrantWindow{Spans: []WindowSpan{full}}.Validate())
+	require.EqualError(t, GrantWindow{Spans: make([]WindowSpan, MaxWindowSpans+1)}.Validate(),
+		"grantWindow lists more than 32 spans")
+}
+
+func TestSettingsCanaryAndGrantWindowJSON(t *testing.T) {
+	s := DefaultSettings()
+	assert.True(t, s.Canary)
+
+	raw, err := json.Marshal(s)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"canary":true`)
+	assert.Contains(t, string(raw), `"grantWindow":{}`)
+
+	s.GrantWindow = GrantWindow{Spans: []WindowSpan{{Days: []string{"sat"}, Start: "06:30", Duration: Duration(time.Hour)}}}
+	require.NoError(t, json.Unmarshal(
+		[]byte(`{"grantWindow":{"spans":[{"days":["mon"],"start":"10:00","duration":"2h"}]}}`), &s))
+	assert.Equal(t, GrantWindow{Spans: []WindowSpan{{Days: []string{"mon"}, Start: "10:00", Duration: Duration(2 * time.Hour)}}},
+		s.GrantWindow, "the object replaces what was there")
+
+	require.NoError(t, json.Unmarshal([]byte(`{"grantWindow":{}}`), &s))
+	assert.Nil(t, s.GrantWindow.Spans, "an empty object clears it")
+
+	require.ErrorContains(t, json.Unmarshal([]byte(`{"grantWindow":{"span":[]}}`), &s), "unknown field")
+
+	empty, same := DefaultSettings(), DefaultSettings()
+	empty.GrantWindow.Spans = []WindowSpan{}
+	assert.True(t, empty.Equal(&same))
+}
