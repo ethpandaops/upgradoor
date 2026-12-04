@@ -13,7 +13,7 @@ export function clearsByItself(wait: WaitKind): boolean {
   return AUTO_WAITS.has(wait);
 }
 
-const NOBODY_WAITS: ReadonlySet<WaitKind> = new Set(['held', 'silent', 'verb']);
+const NOBODY_WAITS: ReadonlySet<WaitKind> = new Set(['held', 'silent', 'busy', 'verb']);
 
 /** holdsBack: hosts behind this one in the order of a rollout wait for it. */
 function holdsBack(wait: WaitKind): boolean {
@@ -48,8 +48,8 @@ export type StageOf = (rollout: string, host: string) => number | undefined;
  * from the rest. A host that waits for its place in a rollout's order is only
  * in the first group if nothing ahead of it in that rollout is stuck: behind
  * a broken host or a canary that waits for the gate or an approval it waits
- * as long as that host does. A host that is held, silent or reports a verb
- * its agent does not allow holds nobody back: the scheduler does not make
+ * as long as that host does. A host that is held, silent, busy or reports a
+ * verb its agent does not allow holds nobody back: the scheduler does not make
  * anybody wait for it.
  */
 export function splitQueue(

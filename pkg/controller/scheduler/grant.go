@@ -25,6 +25,15 @@ const (
 	// is granted nothing.
 	reasonWorking = "working on an operation without a lease"
 	reasonPaused  = "paused"
+	// reasonGroupPaused starts the waiting reason of a host whose host group
+	// is paused; the group's name and ")" follow.
+	reasonGroupPaused = "paused (group "
+	// reasonBusyPrefix starts the waiting reason of a busy host; what keeps
+	// it busy follows.
+	reasonBusyPrefix = "busy: "
+	// reasonWindowPrefix starts the waiting reason of a host whose host
+	// group's grant window is closed; when it opens follows.
+	reasonWindowPrefix = "outside window"
 	// reasonDeployWindowPrefix starts the waiting reason of a host that
 	// waits for the end of the initial deployment window; its end follows.
 	reasonDeployWindowPrefix = "initial deployment window until "
@@ -70,6 +79,7 @@ const (
 	rankGrantable = iota
 	rankHeld
 	rankSilent
+	rankBusy
 	rankWorking
 	rankPaused
 	rankDeployWindow
@@ -78,6 +88,7 @@ const (
 	rankHalted
 	rankVerb
 	rankPull
+	rankWindow
 	rankGate
 	rankOrder
 	rankBudget
@@ -89,6 +100,7 @@ const (
 var waitKinds = map[int]WaitKind{
 	rankHeld:          WaitHeld,
 	rankSilent:        WaitSilent,
+	rankBusy:          WaitBusy,
 	rankWorking:       WaitWorking,
 	rankPaused:        WaitPaused,
 	rankDeployWindow:  WaitDeployWindow,
@@ -97,6 +109,7 @@ var waitKinds = map[int]WaitKind{
 	rankHalted:        WaitHalted,
 	rankVerb:          WaitVerb,
 	rankPull:          WaitPull,
+	rankWindow:        WaitWindow,
 	rankGate:          WaitGate,
 	rankOrder:         WaitOrder,
 	rankBudget:        WaitBudget,
@@ -133,17 +146,18 @@ type budgetState struct {
 	offlineWeight uint64
 }
 
-// budget computes the budget from the hosts' leases and liveness. It counts
-// the validators with a duty (hostView.duty): validators without one can
-// neither go down nor widen what may. A host that works on an operation
+// budget computes the host group's budget from its hosts' leases and
+// liveness, with the group's limits. It counts the validators with a duty
+// (hostView.duty): validators without one can neither go down nor widen what
+// may. A host that works on an operation
 // without a lease, and a charged host, count like one that holds a node
 // lease. A node lease takes the host's validators out of the budget and a
 // place in the host limit; an independent one takes a place in the
 // independent limit.
-func (p *pass) budget() *budgetState {
-	b := &budgetState{percent: p.set.MaxUnavailablePercent}
+func (p *pass) budget(hg *hostGroup) *budgetState {
+	b := &budgetState{percent: hg.set.MaxUnavailablePercent}
 
-	for _, hv := range p.hosts {
+	for _, hv := range hg.hosts {
 		if hv.offline && !hv.occupied() {
 			b.offlineHosts++
 			b.offlineWeight += hv.duty
@@ -178,8 +192,8 @@ func (p *pass) budget() *budgetState {
 	}
 
 	b.allowed = b.percent * float64(b.total) / 100
-	b.maxLeased = hostLimit(p.set.MaxLeasedPercent, len(p.hosts))
-	b.maxIndependent = hostLimit(p.set.MaxIndependentPercent, len(p.hosts))
+	b.maxLeased = hostLimit(hg.set.MaxLeasedPercent, len(hg.hosts))
+	b.maxIndependent = hostLimit(hg.set.MaxIndependentPercent, len(hg.hosts))
 
 	return b
 }
@@ -244,6 +258,21 @@ func (b *budgetState) admit(cost uint64) verdict {
 	return verdict{}
 }
 
+// plan is the budget as the plan shows it.
+func (b *budgetState) plan() Budget {
+	return Budget{
+		TotalWeight:       b.total,
+		AllowedWeight:     b.allowed,
+		UnavailableWeight: b.unavailable,
+		LeasedHosts:       b.leased,
+		MaxLeasedHosts:    b.maxLeased,
+		IndependentHosts:  b.independent,
+		MaxIndependent:    b.maxIndependent,
+		OfflineHosts:      b.offlineHosts,
+		OfflineWeight:     b.offlineWeight,
+	}
+}
+
 // take books a granted host by the class of its lease. duty is the host's
 // validators with a duty.
 func (b *budgetState) take(cost, duty uint64, impact protocol.Impact) {
@@ -288,12 +317,20 @@ func viewStaleAfter(n *fleet.NetworkHealth) time.Duration {
 	return 2 * epoch
 }
 
-// gate evaluates the network gate. trusted says that the gate has the data it
-// judges by: it is open, or closed for what the network does (finality,
-// participation) and not because the beacon view, its timing or the liveness
-// data is missing or stale.
+// gate evaluates the network gate over the hosts of the network-bound host
+// groups. trusted says that the gate has the data it judges by: it is open,
+// or closed for what the network does (finality, participation) and not
+// because the beacon view, its timing or the liveness data is missing or
+// stale. Without a network-bound host group it is open.
 func (p *pass) gate() (g Gate, trusted bool) {
 	g = Gate{Network: p.w.Health, Reasons: []string{}}
+
+	if !slices.ContainsFunc(p.hostGroupNames, func(name string) bool { return p.hostGroups[name].network }) {
+		g.OK = true
+
+		return g, true
+	}
+
 	n := &p.w.Health
 	epoch := n.EpochDuration()
 	trusted = true
@@ -330,6 +367,10 @@ func (p *pass) gate() (g Gate, trusted bool) {
 	var tracked, live, total uint64
 
 	for _, hv := range p.hosts {
+		if !hv.g.network {
+			continue
+		}
+
 		tracked += hv.weight
 
 		if !hv.occupied() && !hv.offline {
@@ -399,7 +440,6 @@ type granter struct {
 	gate Gate
 	// gateTrusted: the gate judges by data it has (pass.gate).
 	gateTrusted bool
-	budget      *budgetState
 	window      DeployWindow
 	// order holds the order of each rollout a host was considered in.
 	order map[string]*rolloutOrder
@@ -457,6 +497,15 @@ func (g *granter) evaluate(r *fleet.Rollout, hv *hostView) (v verdict, granted [
 		return v, nil, false
 	}
 
+	if !hv.g.windowOpen && !r.IgnoreWindow {
+		reason := reasonWindowPrefix
+		if hv.g.windowNext != nil {
+			reason += ", opens " + hv.g.windowNext.UTC().Format(time.RFC3339)
+		}
+
+		return verdict{rank: rankWindow, reason: reason}, nil, false
+	}
+
 	reported := g.p.needs[r.ID][hv.h.Name]
 	needs := make([]protocol.Need, 0, len(reported))
 
@@ -484,12 +533,13 @@ func (g *granter) evaluate(r *fleet.Rollout, hv *hostView) (v verdict, granted [
 	// Independent containers touch neither the node nor the network: the
 	// gate does not hold them back. Nor does it hold back a rollout a person
 	// let pass it. A rollout a person approved passes it with one host at a
-	// time; nothing passes it by itself but through passesClosedGate.
-	if !r.PassesGate() && !g.gate.OK && needsImpact(hv.h, needs) != protocol.ImpactIndependent {
+	// time; nothing passes it by itself but through passesClosedGate. A host
+	// group that is not bound to the network has no gate.
+	if hv.g.network && !r.PassesGate() && !g.gate.OK && needsImpact(hv.h, needs) != protocol.ImpactIndependent {
 		switch {
 		case g.passesClosedGate(hv):
 			excepted = true
-		case !r.Approved || g.admitting(hv).leased > 0:
+		case !r.Approved || g.networkLeased(hv) > 0:
 			return verdict{rank: rankGate, reason: ReasonGatePrefix + g.gate.Reasons[0]}, nil, false
 		}
 	}
@@ -522,7 +572,25 @@ func (g *granter) evaluate(r *fleet.Rollout, hv *hostView) (v verdict, granted [
 // goes at a time. A host none of whose validators has a duty does not pass:
 // it keeps nobody's participation down.
 func (g *granter) passesClosedGate(hv *hostView) bool {
-	return g.gateTrusted && g.admitting(hv).leased == 0 && hv.duty > 0 && hv.liveKnown && hv.live == 0
+	return g.gateTrusted && g.networkLeased(hv) == 0 && hv.duty > 0 && hv.liveKnown && hv.live == 0
+}
+
+// networkLeased counts the hosts of the network-bound host groups that take
+// a place in a host limit, the host itself aside (admitting).
+func (g *granter) networkLeased(hv *hostView) int {
+	n := 0
+
+	for _, name := range g.p.hostGroupNames {
+		if hg := g.p.hostGroups[name]; hg.network {
+			n += hg.budget.leased
+		}
+	}
+
+	if hv.charged() {
+		n--
+	}
+
+	return n
 }
 
 // admitting is the budget a grant to the host is checked against. A charged
@@ -531,10 +599,10 @@ func (g *granter) passesClosedGate(hv *hostView) bool {
 // its own repair away, and its lease charges it as usual.
 func (g *granter) admitting(hv *hostView) *budgetState {
 	if !hv.charged() {
-		return g.budget
+		return hv.g.budget
 	}
 
-	b := *g.budget
+	b := *hv.g.budget
 	b.unavailable -= hv.live
 	b.leased--
 
@@ -548,8 +616,8 @@ func (g *granter) admitting(hv *hostView) *budgetState {
 // consider grants the host a lease for everything grantable, or says what
 // it waits for. When the wait is about one rollout (its pause, approval,
 // halt, order, gate, verb, or the budget or host limit its node work waits
-// for), that rollout's ID is returned too; a hold, the global pause, the
-// deployment window and the independent limit are about none.
+// for), that rollout's ID is returned too; a hold, a busy check, a pause,
+// the deployment window and the independent limit are about none.
 func (g *granter) consider(hv *hostView, rollouts []*fleet.Rollout) (v verdict, about string) {
 	switch {
 	case hv.offline:
@@ -560,10 +628,14 @@ func (g *granter) consider(hv *hostView, rollouts []*fleet.Rollout) (v verdict, 
 		return verdict{rank: rankSilent, reason: hv.incompatible}, ""
 	case hv.stale:
 		return verdict{rank: rankSilent, reason: reasonAgentSilent}, ""
+	case hv.busy != "":
+		return verdict{rank: rankBusy, reason: reasonBusyPrefix + hv.busy}, ""
 	case hv.working():
 		return verdict{rank: rankWorking, reason: reasonWorking}, ""
 	case g.p.set.Paused:
 		return verdict{rank: rankPaused, reason: reasonPaused}, ""
+	case hv.g.set.Paused:
+		return verdict{rank: rankPaused, reason: reasonGroupPaused + hv.g.name + ")"}, ""
 	}
 
 	var (
@@ -582,7 +654,7 @@ func (g *granter) consider(hv *hostView, rollouts []*fleet.Rollout) (v verdict, 
 			if rv.rank > best.rank {
 				best, about = rv, r.ID
 
-				if rv.rank == rankDeployWindow {
+				if rv.rank == rankDeployWindow || rv.rank == rankWindow {
 					about = ""
 				}
 			}
@@ -605,7 +677,7 @@ func (g *granter) consider(hv *hostView, rollouts []*fleet.Rollout) (v verdict, 
 	// Work on independent containers alone has a limit of its own; next to
 	// other work it rides along with the lease that takes the host anyway.
 	if len(indep) > 0 && len(normal) == 0 && len(exempt) == 0 {
-		if bv := g.budget.admitIndependent(); bv.rank != rankGrantable {
+		if bv := hv.g.budget.admitIndependent(); bv.rank != rankGrantable {
 			if bv.rank > best.rank {
 				best, about = bv, ""
 			}
@@ -681,7 +753,7 @@ func (g *granter) lease(hv *hostView, parts []part, excepted bool) {
 
 		l.Force = l.Force && r.Force
 		ignoreBudget = ignoreBudget || r.IgnoreBudget
-		ignoredGate = ignoredGate || (!g.gate.OK && r.IgnoreGate)
+		ignoredGate = ignoredGate || (hv.g.network && !g.gate.OK && r.IgnoreGate)
 		ids = append(ids, r.ID)
 
 		if !r.Directed() || r.CreatedBy != l.GrantedBy {
@@ -693,9 +765,9 @@ func (g *granter) lease(hv *hostView, parts []part, excepted bool) {
 	// change that; only its place in the independent limit is new.
 	switch {
 	case !hv.charged():
-		g.budget.take(l.Charged, hv.duty, impact)
+		hv.g.budget.take(l.Charged, hv.duty, impact)
 	case impact == protocol.ImpactIndependent:
-		g.budget.independent++
+		hv.g.budget.independent++
 	default:
 	}
 
@@ -711,8 +783,8 @@ func (g *granter) lease(hv *hostView, parts []part, excepted bool) {
 		keyRollouts:     ids,
 		"cost":          l.Charged,
 		"impact":        l.Impact,
-		"unavailable":   g.budget.unavailable,
-		"allowed":       g.budget.allowed,
+		"unavailable":   hv.g.budget.unavailable,
+		"allowed":       hv.g.budget.allowed,
 		keyForce:        l.Force,
 		keyIgnoreBudget: ignoreBudget,
 		"ignoredGate":   ignoredGate,
@@ -838,9 +910,12 @@ func localFirst(r *fleet.Rollout) int {
 
 // grant makes the grants of this pass and builds the plan.
 func (p *pass) grant() *Plan {
-	g := &granter{
-		p: p, budget: p.budget(), order: make(map[string]*rolloutOrder, len(p.rollouts)), pulls: p.pulling(),
+	g := &granter{p: p, order: make(map[string]*rolloutOrder, len(p.rollouts)), pulls: p.pulling()}
+
+	for _, hg := range p.hostGroups {
+		hg.budget = p.budget(hg)
 	}
+
 	g.gate, g.gateTrusted = p.gate()
 	g.window = p.deployWindow()
 
@@ -851,6 +926,7 @@ func (p *pass) grant() *Plan {
 		Gate:         g.gate,
 		Queue:        []QueueEntry{},
 		Hosts:        make(map[string]HostPlan, len(p.hosts)),
+		HostGroups:   make(map[string]HostGroupPlan, len(p.hostGroups)),
 	}
 
 	reasons := make(map[string]string, len(p.hosts))
@@ -892,17 +968,19 @@ func (p *pass) grant() *Plan {
 		})
 	}
 
-	plan.Budget = Budget{
-		TotalWeight:       g.budget.total,
-		AllowedWeight:     g.budget.allowed,
-		UnavailableWeight: g.budget.unavailable,
-		LeasedHosts:       g.budget.leased,
-		MaxLeasedHosts:    g.budget.maxLeased,
-		IndependentHosts:  g.budget.independent,
-		MaxIndependent:    g.budget.maxIndependent,
-		OfflineHosts:      g.budget.offlineHosts,
-		OfflineWeight:     g.budget.offlineWeight,
+	for name, hg := range p.hostGroups {
+		plan.HostGroups[name] = HostGroupPlan{
+			Hosts:      len(hg.hosts),
+			Budget:     hg.budget.plan(),
+			Paused:     hg.set.Paused,
+			Network:    hg.network,
+			WindowOpen: hg.windowOpen,
+			WindowNext: hg.windowNext,
+			Busy:       hg.busy,
+		}
 	}
+
+	plan.Budget = plan.HostGroups[""].Budget
 
 	failed := make(map[string]bool, len(p.hosts))
 

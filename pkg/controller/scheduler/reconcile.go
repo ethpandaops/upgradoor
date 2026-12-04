@@ -158,6 +158,104 @@ type hostGroup struct {
 	network bool
 	// hosts are the group's hosts, by name.
 	hosts []*hostView
+	// budget is the group's budget while grants are made; before is the
+	// budget as the pass found it (budgetBefore).
+	budget, before *budgetState
+	// windowOpen: the grant window is open; windowNext is its next opening,
+	// nil when it has none.
+	windowOpen bool
+	windowNext *time.Time
+	// busy is the first busy reason a group-scope check of one of the
+	// group's hosts gives the others; empty when none does.
+	busy string
+}
+
+// busyCheckReason says what keeps a busy check busy: its name and its
+// error, else its reason.
+func busyCheckReason(b *protocol.BusyState) string {
+	if text := cmpOr(b.Error, b.Reason); text != "" {
+		return b.Name + ": " + text
+	}
+
+	return b.Name
+}
+
+// hostBusy is the reason of the host's first busy check that is busy,
+// whatever its scope; empty when none is.
+func hostBusy(h *fleet.Host) string {
+	if h.Status == nil {
+		return ""
+	}
+
+	for i := range h.Status.Busy {
+		if b := &h.Status.Busy[i]; b.Busy {
+			return busyCheckReason(b)
+		}
+	}
+
+	return ""
+}
+
+// groupScopeBusy is what the host's group-scope checks say to the other
+// hosts of its group: the first one that is busy, or, when the host is
+// stale and has one, that its busy state is unknown; empty when neither.
+func groupScopeBusy(hv *hostView) string {
+	if hv.h.Status == nil {
+		return ""
+	}
+
+	for i := range hv.h.Status.Busy {
+		b := &hv.h.Status.Busy[i]
+
+		switch {
+		case b.Scope != protocol.BusyScopeGroup:
+		case hv.stale:
+			return "busy state unknown (" + hv.h.Name + " is stale)"
+		case b.Busy:
+			return busyCheckReason(b) + " (on " + hv.h.Name + ")"
+		}
+	}
+
+	return ""
+}
+
+// settleBusy gives every host its busy reason: its own busy check, else the
+// busy group-scope check of another host of the group, else, when another
+// host that has a group-scope check is stale, that its busy state is unknown.
+func (hg *hostGroup) settleBusy() {
+	type groupBusy struct {
+		host, reason string
+	}
+
+	var reasons []groupBusy
+
+	for _, hv := range hg.hosts {
+		hv.busy = hostBusy(hv.h)
+
+		if reason := groupScopeBusy(hv); reason != "" {
+			reasons = append(reasons, groupBusy{hv.h.Name, reason})
+		}
+	}
+
+	if len(reasons) == 0 {
+		return
+	}
+
+	hg.busy = reasons[0].reason
+
+	for _, hv := range hg.hosts {
+		if hv.busy != "" {
+			continue
+		}
+
+		for _, gb := range reasons {
+			if gb.host != hv.h.Name {
+				hv.busy = gb.reason
+
+				break
+			}
+		}
+	}
 }
 
 // hostView is one host with what the pass derives about it.
@@ -199,6 +297,9 @@ type hostView struct {
 	// as the pass begins (pass.readiness); empty when it is ready.
 	root    protocol.ContainerKind
 	unready string
+	// busy says what keeps the host busy (hostGroup.settleBusy); empty when
+	// nothing does.
+	busy string
 }
 
 // heldReason says what holds the host: its holds, else the hold it was
@@ -307,9 +408,6 @@ type pass struct {
 	needs map[string]map[string][]protocol.Need
 	// marked names the hosts whose broken marks this pass changed.
 	marked map[string]bool
-	// before is the budget before this pass grants anything; see
-	// budgetBefore.
-	before *budgetState
 	// first maps a rollout to the lease whose release in this pass was its
 	// first success (pauseAfterCanary).
 	first map[string]*fleet.Lease
@@ -325,14 +423,14 @@ type pass struct {
 	refresh []string
 }
 
-// budgetBefore is the budget as the leases and the liveness stand before
-// this pass grants anything. The canary is chosen against it.
-func (p *pass) budgetBefore() *budgetState {
-	if p.before == nil {
-		p.before = p.budget()
+// budgetBefore is the host group's budget as the leases and the liveness
+// stand before this pass grants anything. The canary is chosen against it.
+func (p *pass) budgetBefore(hg *hostGroup) *budgetState {
+	if hg.before == nil {
+		hg.before = p.budget(hg)
 	}
 
-	return p.before
+	return hg.before
 }
 
 func newPass(w *World) *pass {
@@ -395,6 +493,10 @@ func newPass(w *World) *pass {
 
 	slices.Sort(p.hostGroupNames)
 
+	for _, hg := range p.hostGroups {
+		hg.settleBusy()
+	}
+
 	for _, hv := range p.hosts {
 		hv.root, hv.unready = p.readiness(hv)
 	}
@@ -450,6 +552,11 @@ func (p *pass) hostGroup(name string) *hostGroup {
 	if name != "" {
 		layer := p.w.HostGroupSettings[name]
 		hg.set = p.w.Settings.For(&layer)
+	}
+
+	hg.windowOpen = hg.set.GrantWindow.Open(p.now)
+	if next, ok := hg.set.GrantWindow.Next(p.now); ok && !hg.windowOpen {
+		hg.windowNext = &next
 	}
 
 	if p.w.NetworkBinds != nil {

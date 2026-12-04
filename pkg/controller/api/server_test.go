@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,10 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethpandaops/upgradoor/pkg/controller/authz"
+	"github.com/ethpandaops/upgradoor/pkg/controller/beacon"
 	"github.com/ethpandaops/upgradoor/pkg/controller/controllertest"
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/httpjson"
 	"github.com/ethpandaops/upgradoor/pkg/controller/scheduler"
+	"github.com/ethpandaops/upgradoor/pkg/controller/validators"
 	"github.com/ethpandaops/upgradoor/pkg/controller/views"
 	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
@@ -358,11 +361,30 @@ func TestMetricsBeforeFirstPlanAndOnStoreError(t *testing.T) {
 // every one answers 401; with a token that has basic access only, every
 // reading route answers and every other route answers 403, whatever its body.
 func TestEveryUserRouteIsGuarded(t *testing.T) {
-	h, provider := authHarness(t, true)
+	for _, modules := range []views.Modules{{Network: true, Teams: true}, {}} {
+		t.Run(fmt.Sprintf("%+v", modules), func(t *testing.T) { everyUserRouteIsGuarded(t, modules) })
+	}
+}
+
+func everyUserRouteIsGuarded(t *testing.T, modules views.Modules) {
+	t.Helper()
+
+	c := controllertest.NewClock(controllertest.Epoch)
+	provider := controllertest.NewAuthProvider(t, c, true)
+
+	h := newHarness(t, func(o *Options) {
+		o.AuthProviderURL = provider.Server.URL
+		o.Modules = modules
+		o.Now = c.Now
+	})
+	h.clock = c
+	h.start()
 	controllertest.OwnershipFixture(h.store)
 
 	routes := h.srv.userRoutes
 	require.NotEmpty(t, routes)
+	assert.Equal(t, modules.Teams, slices.Contains(routes, "GET /api/v1/clients"))
+	assert.Equal(t, modules.Teams, slices.Contains(routes, "POST /api/v1/actions/client-policy"))
 
 	basic := map[string]string{
 		"no services claim":       provider.Grant(t, ""),
@@ -432,6 +454,63 @@ func TestEveryUserRouteIsGuarded(t *testing.T) {
 	for _, e := range h.store.AuditEntries() {
 		assert.Equal(t, "auth.refused", e.Action, e.Target)
 	}
+}
+
+// TestWithoutNetwork: the views of the chain answer empty, with the beacon
+// service and the validator ranges a controller without a network runs.
+func TestWithoutNetwork(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	h := newHarness(t, func(o *Options) {
+		o.Beacon, o.Endpoints = beacon.Disabled(), beacon.Disabled()
+		st, ok := o.Store.(validators.Store)
+		require.True(t, ok)
+
+		o.Validators = validators.New(log, validators.Options{Store: st, Now: o.Now})
+		o.Modules = views.Modules{Teams: true}
+	})
+
+	now := h.clock.Now()
+	disrupted, ended := now.Add(-time.Hour), now.Add(-50*time.Minute)
+	h.store.Hosts["infra-1"] = &fleet.Host{Name: "infra-1", LastSeen: now}
+	h.store.Leases = []*fleet.Lease{{
+		ID: "l1", Host: "infra-1", State: fleet.LeaseReleased, GrantedAt: disrupted, ExpiresAt: now,
+		DisruptedAt: &disrupted, EndedAt: &ended,
+	}}
+
+	get := func(path string) string {
+		rec := h.get(path)
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body.String())
+
+		return rec.Body.String()
+	}
+
+	gate := controllertest.DecodeJSON[scheduler.Gate](t, h.get("/api/v1/public/network"))
+	assert.Equal(t, fleet.NetworkHealth{}, gate.Network)
+
+	for _, path := range []string{"/api/v1/public/slots", "/api/v1/slots"} {
+		assert.JSONEq(t, `{"firstSlot":0,"firstTime":"0001-01-01T00:00:00Z","slotMs":0,"slotsPerEpoch":0,
+			"bucketSlots":1,"minParticipationPercent":90,"epochSeconds":0,
+			"recorded":[],"missed":[],"assigned":[],"included":[]}`, get(path), path)
+	}
+
+	maintenance := get("/api/v1/public/maintenance")
+	assert.Contains(t, maintenance, `"lease":"l1"`)
+	assert.Contains(t, maintenance, `"validators":[]`)
+	assert.NotContains(t, maintenance, "Slot")
+
+	lease := get("/api/v1/public/leases/l1")
+	assert.Contains(t, lease, `"validators":[]`)
+	assert.NotContains(t, lease, "Slot")
+
+	assert.JSONEq(t, `{"beacon":[],"chain":{},"validatorRanges":{"validators":0,"unknownHosts":0,"ranges":[],"hosts":[]}}`,
+		get("/api/v1/settings/sources"))
+
+	rec := h.sendJSON(http.MethodPost, "/api/v1/settings/sources/validator-ranges/refresh", `{}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "no validator ranges URL is configured",
+		controllertest.DecodeJSON[views.ValidatorRangesRefresh](t, rec).Message)
 }
 
 // TestTeamFromAgentToViews: what an agent reports as a container's team

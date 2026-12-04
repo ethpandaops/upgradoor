@@ -19,6 +19,7 @@ import {
   type ClientView,
   type Gate,
   type HostDetail,
+  type HostGroupPlan,
   type HostPlan,
   type HostListing,
   type Inventory,
@@ -397,6 +398,9 @@ export function buildViews(doc: WireDoc, strings: readonly string[], priv: boole
           budget: plan.budget,
           queue: [...doc.rows<QueueEntry>('q', strings)].sort((a, b) => a.position - b.position),
           hosts,
+          hostGroups: Object.fromEntries(
+            doc.rows<HostGroupPlan & { name: string }>('g', strings).map(g => [g.name, without(g, 'name')])
+          ),
         };
       }
     }

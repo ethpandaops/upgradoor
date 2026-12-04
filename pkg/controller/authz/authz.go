@@ -268,6 +268,10 @@ type authorizer struct {
 	authService string
 	store       Store
 	now         func() time.Time
+	// teams: the team twins and the teams of a host action authorize.
+	// Without the teams module a twin is only what its plain feature
+	// implies, and everything is staff's.
+	teams bool
 
 	// refusedMu guards refused: when a refusal was last audited, by actor
 	// and path.
@@ -286,22 +290,27 @@ type Store interface {
 }
 
 // New returns the authorizer of the login features named after authService.
-// now is the clock; time.Now when nil.
-func New(log logrus.FieldLogger, authService string, st Store, now func() time.Time) Authorizer {
+// now is the clock; time.Now when nil. teams switches the team rule on.
+func New(log logrus.FieldLogger, authService string, st Store, now func() time.Time, teams bool) Authorizer {
 	if now == nil {
 		now = time.Now
 	}
 
 	return &authorizer{
-		log: log, authService: authService, store: st, now: now,
+		log: log, authService: authService, store: st, now: now, teams: teams,
 		refused: make(map[string]time.Time, 16),
 	}
 }
 
 // HasFeature implements Authorizer: the feature is granted, or implied by
-// one that is (Implied).
+// one that is (Implied). Without teams a grant of a team twin counts for
+// nothing.
 func (s *authorizer) HasFeature(u *User, feature string) bool {
 	return Implied(feature, func(f string) bool {
+		if !s.teams && strings.HasPrefix(f, TeamFeaturePrefix) {
+			return false
+		}
+
 		return auth.FeatureAllowed(u.Services, s.authService, f, auth.FeatureDefaultDeny)
 	})
 }
@@ -335,7 +344,7 @@ func (s *authorizer) ActionBasis(u *User, a *protocol.ActionInfo) string {
 		return ActionByFeature
 	}
 
-	if ownedBy(u.Teams, a.Teams) {
+	if s.teams && ownedBy(u.Teams, a.Teams) {
 		return ActionByTeam
 	}
 

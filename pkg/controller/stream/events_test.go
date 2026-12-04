@@ -253,6 +253,24 @@ func TestPublicEventStream(t *testing.T) {
 	st.quiet(300 * time.Millisecond)
 }
 
+// Without a network the gate and the slots are there, empty: the beacon
+// view is the zero one and no slot is placed.
+func TestEventStreamWithoutNetwork(t *testing.T) {
+	h := newHarness(t, func(o *harnessOptions) { o.Modules = views.Modules{Teams: true} })
+	fastStreams(h)
+	h.store.Slots = []fleet.SlotParticipation{{Slot: 7190, Assigned: 4, Included: 3}}
+	h.start()
+
+	for _, path := range []string{PathPublicEvents, PathEvents} {
+		st := h.stream(path, "")
+		require.Equal(t, http.StatusOK, st.status)
+
+		snapshot := st.event(eventSnapshot)
+		assert.JSONEq(t, `{}`, string(snapshot[tableSlots]), path)
+		assert.Contains(t, keysOf(snapshot), tableNetwork, path)
+	}
+}
+
 // The authenticated stream carries every table and the details of the hosts
 // it names. A sync that says what the last one said is no event; a change is
 // the cells that changed.
@@ -356,6 +374,36 @@ func TestUserEventStream(t *testing.T) {
 	assert.Equal(t, []json.RawMessage{json.RawMessage(`"lighthouse-geth-1"`)}, table.Removed)
 	assert.JSONEq(t, `{"lighthouse-geth-1":0}`, string(patch[wireKeyDetails]))
 	assert.JSONEq(t, "3", string(patch[wireKeyVersion]))
+}
+
+// Without the teams module there is no clients table, and a team member
+// reads the reduced details.
+func TestUserEventStreamWithoutTeams(t *testing.T) {
+	c := controllertest.NewClock(controllertest.Epoch)
+	provider := controllertest.NewAuthProvider(t, c, true)
+
+	h := newHarness(t, func(o *harnessOptions) {
+		o.AuthProviderURL = provider.Server.URL
+		o.Modules = views.Modules{Network: true}
+		o.Now = c.Now
+	})
+	h.clock = c
+
+	fastStreams(h)
+	controllertest.LeakFixture(t, h.store, h.sched, h.beacon)
+	h.start()
+
+	for _, services := range []string{"+upgradoor:details", "+upgradoor:team_details"} {
+		st := h.stream(PathEvents+"?host=lighthouse-geth-1", provider.Grant(t, services, controllertest.SecretOwnerEL))
+		require.Equal(t, http.StatusOK, st.status)
+
+		snapshot := st.event(eventSnapshot)
+		assert.NotContains(t, keysOf(snapshot), tableClients, services)
+
+		if services == "+upgradoor:team_details" {
+			assert.NotContains(t, string(snapshot[wireKeyDetails]), controllertest.SecretFlag)
+		}
+	}
 }
 
 // A login without details gets the reduced tables, whatever its teams,
@@ -520,6 +568,62 @@ collect:
 	require.NotEmpty(t, patches)
 	assert.LessOrEqual(t, len(patches), 3, "twenty writes in a burst are not twenty events")
 	assert.Contains(t, patches[len(patches)-1], "team-20")
+}
+
+// A host group is a row of its own: what changes in one group patches that
+// row's cells.
+func TestEventStreamHostGroups(t *testing.T) {
+	h := newHarness(t, nil)
+	fastStreams(h)
+
+	plan := func(storage *scheduler.HostGroupPlan) {
+		groups := map[string]scheduler.HostGroupPlan{
+			"": {Hosts: 3, Budget: scheduler.Budget{TotalWeight: 64}, Network: true, WindowOpen: true},
+		}
+		if storage != nil {
+			groups["storage"] = *storage
+		}
+
+		h.sched.Set(func(f *controllertest.Scheduler) {
+			f.CurrentPlan = &scheduler.Plan{ComputedAt: controllertest.Epoch, HostGroups: groups}
+		})
+	}
+
+	plan(&scheduler.HostGroupPlan{Hosts: 2, WindowOpen: true})
+	h.start()
+
+	st := h.stream(PathEvents, "")
+	require.Equal(t, http.StatusOK, st.status)
+
+	var table struct {
+		Rows [][]json.RawMessage `json:"r"`
+	}
+
+	require.NoError(t, json.Unmarshal(st.event(eventSnapshot)[tableHostGroups], &table))
+	require.Len(t, table.Rows, 2)
+	assert.JSONEq(t, "0", string(table.Rows[0][0]), "the default group")
+	assert.JSONEq(t, `"storage"`, string(table.Rows[1][0]))
+
+	// The storage group's window closes.
+	next := controllertest.Epoch.Add(time.Hour)
+	plan(&scheduler.HostGroupPlan{Hosts: 2, WindowNext: &next})
+	h.srv.Notify()
+
+	patch := st.event(eventPatch)
+	assert.Equal(t, []string{tableHostGroups, wireKeyVersion}, keysOf(patch))
+
+	cell := func(field string) int {
+		return slices.IndexFunc(wire.schema.Schemas["wireHostGroup"], func(f wireField) bool { return f.Name == field })
+	}
+
+	assert.JSONEq(t, fmt.Sprintf(`{"u":[["storage",%d,0,%d,%d]]}`, cell("windowOpen"), cell("windowNext"),
+		next.Unix()), string(patch[tableHostGroups]))
+
+	// The group loses its hosts.
+	plan(nil)
+	h.srv.Notify()
+
+	assert.JSONEq(t, `{"x":["storage"]}`, string(st.event(eventPatch)[tableHostGroups]))
 }
 
 // A sync that only moved the probe values rebuilds the tables while a stream

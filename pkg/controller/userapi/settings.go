@@ -89,14 +89,19 @@ func settingNames() []string {
 }
 
 // check refuses what cannot be a value of a setting before anything is
-// applied: a key that is no setting, null, and a number that is written as
-// more than nothing and cannot be told from 0 (1e-400 for a share).
-func (p *settingsPatch) check() error {
+// applied: a key that is no setting, null, a number that is written as more
+// than nothing and cannot be told from 0 (1e-400 for a share), and the client
+// policies without the teams module.
+func (p *settingsPatch) check(teams bool) error {
 	names := settingNames()
 
 	for _, key := range p.keys {
 		if !slices.Contains(names, key) {
 			return httpjson.BadRequestf("invalid JSON body: unknown setting %q", key)
+		}
+
+		if key == "policyClients" && !teams {
+			return httpjson.BadRequestf("%s needs the teams module, which this controller does not run", key)
 		}
 
 		literal := string(bytes.TrimSpace(p.values[key]))
@@ -180,7 +185,7 @@ func (s *Handler) handlePutSettings(w http.ResponseWriter, r *http.Request, u *a
 		return
 	}
 
-	if err := patch.check(); err != nil {
+	if err := patch.check(s.opts.Modules.Teams); err != nil {
 		s.writeBodyError(w, err)
 
 		return

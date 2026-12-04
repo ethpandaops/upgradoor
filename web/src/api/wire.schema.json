@@ -1,5 +1,5 @@
 {
- "version": "57aabdcad43c",
+ "version": "f07c20f979de",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -7,6 +7,7 @@
   "d.l": "Lease",
   "d.v": "Inventory",
   "d.x": "wireDetail",
+  "g": "wireHostGroup",
   "h": "wireHost",
   "im": "wireImage",
   "le": "Lease",
@@ -2193,6 +2194,43 @@
    {
     "n": "unplanned",
     "t": "b",
+    "omit": true
+   }
+  ],
+  "wireHostGroup": [
+   {
+    "n": "name",
+    "t": "s"
+   },
+   {
+    "n": "hosts",
+    "t": "n"
+   },
+   {
+    "n": "budget",
+    "t": "o",
+    "of": "Budget"
+   },
+   {
+    "n": "paused",
+    "t": "b"
+   },
+   {
+    "n": "network",
+    "t": "b"
+   },
+   {
+    "n": "windowOpen",
+    "t": "b"
+   },
+   {
+    "n": "windowNext",
+    "t": "t",
+    "omit": true
+   },
+   {
+    "n": "busy",
+    "t": "s",
     "omit": true
    }
   ],

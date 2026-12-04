@@ -63,10 +63,10 @@ describe('splitQueue', () => {
     expect(behind.map(q => q.host)).toEqual(['canary', 'rest']);
   });
 
-  it('lets nobody wait for a host that is held, silent or reports a verb it does not allow', () => {
+  it('lets nobody wait for a host that is held, silent, busy or reports a verb it does not allow', () => {
     // The scheduler serves such a host when a person has acted; meanwhile the
     // hosts behind it wait for somebody else, who is on the way.
-    for (const wait of ['held', 'silent', 'verb'] as const) {
+    for (const wait of ['held', 'silent', 'busy', 'verb'] as const) {
       const queue = [entry('broken', 1, wait), entry('rest', 2, 'order', 'after other')];
       const { next, behind } = splitQueue(queue, stages({ broken: 1, rest: 3 }));
 

@@ -53,6 +53,8 @@ type Options struct {
 	// UIScript is a script the web UI includes, with its integrity hash.
 	UIScript          string
 	UIScriptIntegrity string
+	// Modules are the optional features the controller runs.
+	Modules views.Modules
 
 	Store     Store
 	Scheduler scheduler.Service
@@ -107,8 +109,9 @@ func New(log logrus.FieldLogger, opts Options) *Handler {
 		opts:  opts,
 		now:   opts.Now,
 		views: opts.Views,
-		authz: authz.New(log.WithField("package", "authz"), opts.AuthService, opts.Store, opts.Now),
-		users: newUserAuth(opts.AuthProviderURL, opts.AuthService, opts.Now),
+		authz: authz.New(log.WithField("package", "authz"), opts.AuthService, opts.Store, opts.Now,
+			opts.Modules.Teams),
+		users: newUserAuth(opts.AuthProviderURL, opts.AuthService, opts.Now, opts.Modules.Teams),
 	}
 }
 
@@ -142,8 +145,6 @@ func (s *Handler) Routes() []Route {
 
 		{Method: http.MethodGet, Pattern: "/api/v1/hosts", User: s.handleHosts},
 		{Method: http.MethodGet, Pattern: "/api/v1/hosts/{name}", User: s.handleHost},
-		{Method: http.MethodGet, Pattern: "/api/v1/clients", User: s.handleClients},
-		{Method: http.MethodGet, Pattern: "/api/v1/clients/{client}/hosts", User: s.handleClientHosts},
 		{Method: http.MethodGet, Pattern: "/api/v1/packages", User: s.handlePackages},
 		{Method: http.MethodGet, Pattern: "/api/v1/images", User: s.handleImages},
 		{Method: http.MethodPost, Pattern: "/api/v1/images/refresh", User: s.handleRefreshImages},
@@ -159,6 +160,13 @@ func (s *Handler) Routes() []Route {
 		{Method: http.MethodGet, Pattern: "/api/v1/audit", User: s.handleAudit},
 		{Method: http.MethodGet, Pattern: "/api/v1/ssh-logins", User: s.handleSSHLogins},
 		{Method: http.MethodGet, Pattern: "/api/v1/slots", User: s.handleSlots},
+	}
+
+	if s.opts.Modules.Teams {
+		routes = append(routes,
+			Route{Method: http.MethodGet, Pattern: "/api/v1/clients", User: s.handleClients},
+			Route{Method: http.MethodGet, Pattern: "/api/v1/clients/{client}/hosts", User: s.handleClientHosts},
+		)
 	}
 
 	actions := s.actions()

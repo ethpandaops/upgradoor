@@ -1019,8 +1019,9 @@ export interface Budget {
  * pulls (maxConcurrentPulls leases with image work are granted or pulling),
  * order and pull (the host waits to pull an image again after a failed pull)
  * clear by themselves; working clears when the operation the host works on
- * without a lease is over; gate clears when the network recovers; the rest
- * needs somebody to act.
+ * without a lease is over; gate clears when the network recovers; window when
+ * the host group's grant window opens; busy when no busy check of the host, or
+ * group-scope one of its group, is busy any more; the rest needs somebody to act.
  */
 export type WaitKind =
   | 'budget'
@@ -1028,6 +1029,8 @@ export type WaitKind =
   | 'pulls'
   | 'order'
   | 'gate'
+  | 'window'
+  | 'busy'
   | 'verb'
   | 'pull'
   | 'halted'
@@ -1094,6 +1097,21 @@ export interface DeployWindow {
   armedAt?: string;
 }
 
+/** scheduler.HostGroupPlan: one host group's view. */
+export interface HostGroupPlan {
+  hosts: number;
+  budget: Budget;
+  /** The group's pause setting, its own or the global one it inherits. */
+  paused: boolean;
+  /** The network gate applies to the group. */
+  network: boolean;
+  windowOpen: boolean;
+  /** When the closed grant window opens next; absent while open or when it has no next opening. */
+  windowNext?: string;
+  /** The first busy reason a group-scope check gives the other hosts of the group. */
+  busy?: string;
+}
+
 /** scheduler.Plan */
 export interface Plan {
   computedAt: string;
@@ -1103,6 +1121,8 @@ export interface Plan {
   budget: Budget;
   queue: List<QueueEntry>;
   hosts: Dict<HostPlan>;
+  /** The host groups that have hosts, by name; the default group is "". */
+  hostGroups: Dict<HostGroupPlan>;
 }
 
 // ------------------------------------------------------------------- store

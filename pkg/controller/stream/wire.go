@@ -191,17 +191,18 @@ func (ws *wireSchemaSet) typeOf(t reflect.Type, name string) (kind, of string) {
 
 // Tables of a stream. A table whose rows have no key holds one row.
 const (
-	tableNetwork  = "n"  // one wireGate
-	tableHosts    = "h"  // views.PublicHost on the public stream, wireHost otherwise
-	tableImages   = "im" // wireImage
-	tableSlots    = "sl" // fleet.SlotParticipation of the newest slots, by slot
-	tablePlan     = "pl" // one wirePlan
-	tableQueue    = "q"  // scheduler.QueueEntry, by host
-	tableRollouts = "ro" // views.RolloutView without its hosts, by ID
-	tableMembers  = "m"  // wireMember, by "<rollout>/<host>"
-	tableLeases   = "le" // fleet.Lease, by ID
-	tableAudit    = "a"  // one views.AuditHead
-	tableClients  = "c"  // views.ClientView, by name
+	tableNetwork    = "n"  // one wireGate
+	tableHosts      = "h"  // views.PublicHost on the public stream, wireHost otherwise
+	tableImages     = "im" // wireImage
+	tableSlots      = "sl" // fleet.SlotParticipation of the newest slots, by slot
+	tablePlan       = "pl" // one wirePlan
+	tableHostGroups = "g"  // wireHostGroup, by name
+	tableQueue      = "q"  // scheduler.QueueEntry, by host
+	tableRollouts   = "ro" // views.RolloutView without its hosts, by ID
+	tableMembers    = "m"  // wireMember, by "<rollout>/<host>"
+	tableLeases     = "le" // fleet.Lease, by ID
+	tableAudit      = "a"  // one views.AuditHead
+	tableClients    = "c"  // views.ClientView, by name
 
 	// Tables of one host's details.
 	tableDetail    = "x" // one wireDetail
@@ -260,11 +261,19 @@ type wireImage struct {
 }
 
 // wirePlan is a scheduler.Plan without the gate (tableNetwork), the queue
-// (tableQueue), the hosts (in the host rows) and the time it was computed at.
+// (tableQueue), the hosts (in the host rows), the host groups (tableHostGroups)
+// and the time it was computed at.
 type wirePlan struct {
 	Paused       bool                   `json:"paused"`
 	Budget       scheduler.Budget       `json:"budget"`
 	DeployWindow scheduler.DeployWindow `json:"deployWindow"`
+}
+
+// wireHostGroup is a host group's row; the default group's name is "".
+type wireHostGroup struct {
+	Name string `json:"name"`
+
+	scheduler.HostGroupPlan
 }
 
 // wireMember is one host of a rollout.
@@ -299,6 +308,7 @@ var wireTables = map[string]reflect.Type{
 	tableImages:            reflect.TypeFor[wireImage](),
 	tableSlots:             reflect.TypeFor[fleet.SlotParticipation](),
 	tablePlan:              reflect.TypeFor[wirePlan](),
+	tableHostGroups:        reflect.TypeFor[wireHostGroup](),
 	tableQueue:             reflect.TypeFor[scheduler.QueueEntry](),
 	tableRollouts:          reflect.TypeFor[views.RolloutView](),
 	tableMembers:           reflect.TypeFor[wireMember](),

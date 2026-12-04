@@ -827,7 +827,7 @@ func (p *pass) servable(r *fleet.Rollout, m *fleet.RolloutHost) bool {
 
 	switch m.State {
 	case fleet.HostPending:
-		return !hv.held && !hv.stale && slices.ContainsFunc(p.needs[r.ID][m.Host],
+		return !hv.held && !hv.stale && hv.busy == "" && slices.ContainsFunc(p.needs[r.ID][m.Host],
 			func(n protocol.Need) bool { return hv.allows(n.Kind.Verb()) })
 	case fleet.HostExpected:
 		return p.blockingExpected(r, m)
@@ -871,7 +871,7 @@ func (p *pass) canaryBefore(r *fleet.Rollout, a, b *fleet.RolloutHost) bool {
 			return k
 		}
 
-		if !p.budgetBefore().fits(hv.live) {
+		if !p.budgetBefore(hv.g).fits(hv.live) {
 			k.overBudget = 1
 		}
 
@@ -1058,7 +1058,7 @@ func runsImage(r *fleet.Rollout, hv *hostView) bool {
 // be the canary), and it keeps the rollout open.
 func (p *pass) blockingExpected(r *fleet.Rollout, m *fleet.RolloutHost) bool {
 	hv := p.hosts[m.Host]
-	if hv == nil || hv.held || hv.stale {
+	if hv == nil || hv.held || hv.stale || hv.busy != "" {
 		return false
 	}
 

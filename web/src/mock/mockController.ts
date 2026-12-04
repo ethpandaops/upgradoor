@@ -220,6 +220,8 @@ function waitKind(reason: string): WaitKind {
   if (reason.startsWith('waiting for approval')) return 'approval';
   if (reason.startsWith('rollout halted')) return 'halted';
   if (reason.startsWith('network gate')) return 'gate';
+  if (reason.startsWith('outside window')) return 'window';
+  if (reason.startsWith('busy: ')) return 'busy';
   if (reason.startsWith('verb not allowed')) return 'verb';
   if (reason === REASON_PULL) return 'pull';
   if (reason.startsWith('image pulls at once: ')) return 'pulls';
@@ -1308,6 +1310,16 @@ export class MockController {
       budget,
       queue,
       hosts,
+      // Every mock host is in the default group, and it has no grant window.
+      hostGroups: {
+        '': {
+          hosts: this.data.hosts.size,
+          budget,
+          paused: this.data.settings.paused,
+          network: true,
+          windowOpen: true,
+        },
+      },
     };
   }
 

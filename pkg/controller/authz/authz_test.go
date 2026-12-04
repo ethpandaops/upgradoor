@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestFeatureNames: the names are what a grant spells, a twin is the name
@@ -148,7 +150,7 @@ func TestImplied(t *testing.T) {
 // TestActionBasis: admin, the action's feature (manage when it names none,
 // nobody's when it is unknown) or one of its teams.
 func TestActionBasis(t *testing.T) {
-	s := New(logrus.New(), "upgradoor", nil, nil)
+	s := New(logrus.New(), "upgradoor", nil, nil, true)
 	user := func(services string, teams ...string) *User { return &User{Services: services, Teams: teams} }
 
 	for _, tt := range []struct {
@@ -174,4 +176,25 @@ func TestActionBasis(t *testing.T) {
 		got := s.ActionBasis(tt.user, &protocol.ActionInfo{Name: "a", Feature: tt.feature, Teams: tt.teams})
 		assert.Equal(t, tt.want, got, "%+v %q", tt.user, tt.feature)
 	}
+}
+
+// TestTeamsOff: without the teams module a team twin allows nothing but what
+// its plain feature does, and the teams of a host action allow nobody.
+func TestTeamsOff(t *testing.T) {
+	s := New(logrus.New(), "upgradoor", nil, nil, false)
+	twin := &User{Services: "+upgradoor:team_*", Teams: []string{"geth"}}
+
+	assert.False(t, s.HasFeature(twin, TeamFeaturePrefix+FeatureManage))
+	assert.True(t, s.HasFeature(&User{Services: "+upgradoor:manage"}, TeamFeaturePrefix+FeatureManage))
+	assert.True(t, s.HasFeature(&User{Services: "+upgradoor:all"}, TeamFeaturePrefix+FeatureDetails))
+
+	assert.Empty(t, s.ActionBasis(twin, &protocol.ActionInfo{Name: "a", Teams: []string{"geth"}}))
+
+	impl, ok := s.(*authorizer)
+	require.True(t, ok)
+
+	_, err := impl.authorize(context.Background(), twin, &Requirement{
+		Feature: FeatureManage, Team: HostTargets([]string{"lighthouse-geth-1"}, false),
+	})
+	require.EqualError(t, err, "forbidden: this login lacks the feature upgradoor:manage")
 }

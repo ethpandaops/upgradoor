@@ -342,6 +342,28 @@ type Plan struct {
 	Queue []QueueEntry `json:"queue"`
 	// Hosts is the per-host availability view, keyed by host name.
 	Hosts map[string]HostPlan `json:"hosts"`
+	// HostGroups is the per-host-group view, keyed by host group ("" is the
+	// default one). Budget above is the default group's; Gate is the one
+	// network gate and Paused the global pause.
+	HostGroups map[string]HostGroupPlan `json:"hostGroups"`
+}
+
+// HostGroupPlan is one host group's view.
+type HostGroupPlan struct {
+	Hosts  int    `json:"hosts"`
+	Budget Budget `json:"budget"`
+	// Paused is the group's pause setting, its own or the global one it
+	// inherits.
+	Paused bool `json:"paused"`
+	// Network: the network gate applies to the group.
+	Network bool `json:"network"`
+	// WindowOpen: the group's grant window is open; WindowNext is when it
+	// opens next while it is closed, nil when it has no next opening.
+	WindowOpen bool       `json:"windowOpen"`
+	WindowNext *time.Time `json:"windowNext,omitempty"`
+	// Busy is the first busy reason a group-scope check gives the other
+	// hosts of the group; empty when none does.
+	Busy string `json:"busy,omitempty"`
 }
 
 // DeployWindow is the state of the initial deployment window. While it is
@@ -418,8 +440,8 @@ type QueueEntry struct {
 	// Rollout is the ID of the rollout the reason is about: the one that is
 	// paused, halted, unapproved, waits at the gate, whose order the host
 	// waits in, or whose node work waits for the budget or the host limit.
-	// Empty when the reason is about the host or the fleet (hold, global
-	// pause, independent limit).
+	// Empty when the reason is about the host, its host group or the fleet
+	// (hold, busy, pause, grant window, independent limit).
 	Rollout string `json:"rollout,omitempty"`
 	// Rollouts are the IDs of the rollouts the host is a pending member of.
 	Rollouts []string `json:"rollouts"`
@@ -432,16 +454,22 @@ type WaitKind string
 // rollout proceeds; pull clears when the agent lets a failed pull be tried
 // again, or when the tag the host saw move on was looked up again; working clears when the operation the host works on without a lease
 // is over; gate clears when the network recovers; deploy-window clears when
-// the window ends; the others need somebody to act.
+// the window ends; window when the grant window opens; busy when the busy
+// check is no longer busy; the others need somebody to act.
 const (
 	WaitBudget    WaitKind = "budget"
 	WaitPull      WaitKind = "pull"
 	WaitHostLimit WaitKind = "host-limit"
 	// WaitPulls: maxConcurrentPulls leases with image work are granted or
 	// pulling.
-	WaitPulls         WaitKind = "pulls"
-	WaitOrder         WaitKind = "order"
-	WaitGate          WaitKind = "gate"
+	WaitPulls WaitKind = "pulls"
+	WaitOrder WaitKind = "order"
+	WaitGate  WaitKind = "gate"
+	// WaitWindow: the host group's grant window is closed.
+	WaitWindow WaitKind = "window"
+	// WaitBusy: a busy check of the host, or a group-scope one of another
+	// host of its group, is busy.
+	WaitBusy          WaitKind = "busy"
 	WaitVerb          WaitKind = "verb"
 	WaitHalted        WaitKind = "halted"
 	WaitApproval      WaitKind = "approval"

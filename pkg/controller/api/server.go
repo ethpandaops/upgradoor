@@ -141,6 +141,8 @@ type Options struct {
 	// Pprof serves the profiles under /debug/pprof/ to logins with the
 	// feature admin; it needs an auth provider.
 	Pprof bool
+	// Modules are the optional features the controller runs.
+	Modules views.Modules
 
 	Store     Store
 	Scheduler scheduler.Service
@@ -271,8 +273,8 @@ func New(log logrus.FieldLogger, opts Options) (*Server, error) {
 
 	s.streams = stream.New(s.log, stream.Options{
 		Store: opts.Store, Scheduler: opts.Scheduler, Beacon: opts.Beacon, Views: s.views,
-		Access: func(u *authz.User) views.Access { return s.users.Access(u) },
-		Now:    opts.Now,
+		Access:  func(u *authz.User) views.Access { return s.users.Access(u) },
+		Modules: opts.Modules, Now: opts.Now,
 	})
 	s.agents = agentapi.New(s.log, agentapi.Options{
 		Verifier: opts.Verifier, PublicURLs: publicURLs,
@@ -286,7 +288,7 @@ func New(log logrus.FieldLogger, opts Options) (*Server, error) {
 		Lookups: opts.Lookups, Upstream: refresh,
 		Network: opts.Network, Version: opts.Version,
 		AuthProviderURL: opts.AuthProviderURL, AuthService: opts.AuthService,
-		UIScript: opts.UIScript, UIScriptIntegrity: opts.UIScriptIntegrity,
+		UIScript: opts.UIScript, UIScriptIntegrity: opts.UIScriptIntegrity, Modules: opts.Modules,
 		Store: opts.Store, Scheduler: opts.Scheduler, Beacon: opts.Beacon, Views: s.views,
 		Endpoints: opts.Endpoints, Validators: opts.Validators,
 		DefaultSettings: opts.DefaultSettings, Notify: s.Notify, Now: opts.Now,

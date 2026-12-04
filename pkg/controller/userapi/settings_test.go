@@ -277,3 +277,17 @@ func quietLogger() logrus.FieldLogger {
 
 	return log
 }
+
+// TestSettingsPolicyClientsWithoutTeamsModule: the client policies are
+// refused without the teams module, the other settings are not.
+func TestSettingsPolicyClientsWithoutTeamsModule(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Modules = views.Modules{Network: true} })
+
+	rec := h.sendJSON(http.MethodPut, "/api/v1/settings", `{"minPeers":7,"policyClients":{"el":{"geth":"auto"}}}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Equal(t, "policyClients needs the teams module, which this controller does not run",
+		controllertest.DecodeJSON[httpjson.ErrorBody](t, rec).Error)
+	assert.Empty(t, h.sched.Recorded())
+
+	require.Equal(t, http.StatusOK, h.sendJSON(http.MethodPut, "/api/v1/settings", `{"minPeers":7}`).Code)
+}

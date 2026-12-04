@@ -69,6 +69,7 @@ func newHarness(t *testing.T, mod func(*Options)) *harness {
 		Lookups:         h.lookups,
 		Beacon:          h.beacon,
 		DefaultSettings: fleet.DefaultSettings(),
+		Modules:         views.Modules{Network: true, Teams: true},
 		Notify:          func() { h.notified.Add(1) },
 		Now:             h.clock.Now,
 	}

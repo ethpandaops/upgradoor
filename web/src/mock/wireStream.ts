@@ -282,6 +282,7 @@ export function privateTables(v: {
     c: { rows: list(v.clients.clients) },
     ...sharedTables(v.images, v.slots),
     pl: { one: { paused: v.plan.paused, budget: v.plan.budget, deployWindow: v.plan.deployWindow } },
+    g: { rows: Object.entries(v.plan.hostGroups ?? {}).map(([name, g]) => ({ name, ...g })) },
     q: { rows: list(v.plan.queue) },
     ro: {
       rows: all.map(r => ({ ...r, hosts: null })),

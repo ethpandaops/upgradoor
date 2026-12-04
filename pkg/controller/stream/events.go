@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -940,6 +941,8 @@ type streamViews struct {
 	rollouts *views.Rollouts
 	settings fleet.Settings
 	audit    views.AuditHead
+	// teams builds the clients table.
+	teams bool
 }
 
 // streamDocs reads the store once and builds every table from it.
@@ -963,6 +966,7 @@ func (s *Handler) streamDocs(ctx context.Context, st *eventState, details []deta
 		hosts:        make([]views.HostSummary, 0, len(hosts)),
 		statusHashes: make([]string, 0, len(hosts)),
 		settings:     settings,
+		teams:        s.opts.Modules.Teams,
 	}
 
 	if slotErr := s.streamSlots(ctx, v); slotErr != nil {
@@ -1055,7 +1059,10 @@ func (v *streamViews) docs(st *eventState) (public, private, reduced wireDoc, er
 	addImages(pub, &v.images)
 	addSlots(pub, v.slots, nil)
 
-	clients := views.NewClientIndex(v.hosts, &v.settings)
+	var clients *views.ClientIndex
+	if v.teams {
+		clients = views.NewClientIndex(v.hosts, &v.settings)
+	}
 
 	// A login.
 	priv := newDocBuilder(st.private.strings, "")
@@ -1081,8 +1088,8 @@ func (v *streamViews) docs(st *eventState) (public, private, reduced wireDoc, er
 }
 
 // loginDoc puts the tables of an authenticated audience, with the host rows
-// of sums and what access shows of the rest. It returns the host row cache
-// of the build (addHosts).
+// of sums and what access shows of the rest; nil clients leaves their table
+// out. It returns the host row cache of the build (addHosts).
 func (v *streamViews) loginDoc(
 	b *docBuilder, access *views.Access, sums []views.HostSummary, clients *views.ClientIndex,
 	boots map[string]time.Time, rows map[string]cachedHostRow,
@@ -1099,15 +1106,21 @@ func (v *streamViews) loginDoc(
 		Paused: v.plan.Paused, Budget: v.plan.Budget, DeployWindow: v.plan.DeployWindow,
 	})
 
+	for _, name := range slices.Sorted(maps.Keys(v.plan.HostGroups)) {
+		b.add(tableHostGroups, wireHostGroup{Name: name, HostGroupPlan: v.plan.HostGroups[name]})
+	}
+
 	for i := range v.plan.Queue {
 		b.add(tableQueue, v.plan.Queue[i])
 	}
 
 	addRollouts(b, access.Rollouts(v.rollouts))
 
-	shown := access.Clients(clients.Views)
-	for i := range shown {
-		b.add(tableClients, shown[i])
+	if clients != nil {
+		shown := access.Clients(clients.Views)
+		for i := range shown {
+			b.add(tableClients, shown[i])
+		}
 	}
 
 	b.one(tableAudit, v.audit)

@@ -41,13 +41,16 @@ type userAuth struct {
 	// service is the name of this service in the token's "services" claim.
 	service string
 	now     func() time.Time
+	// teams keeps the token's teams; without the teams module a login has
+	// none.
+	teams bool
 
 	mu       sync.RWMutex
 	verifier auth.Verifier
 }
 
-func newUserAuth(providerURL, service string, now func() time.Time) *userAuth {
-	return &userAuth{providerURL: providerURL, service: service, now: now}
+func newUserAuth(providerURL, service string, now func() time.Time, teams bool) *userAuth {
+	return &userAuth{providerURL: providerURL, service: service, now: now, teams: teams}
 }
 
 // open reports whether no provider is configured.
@@ -163,14 +166,19 @@ func (a *userAuth) authenticateToken(r *http.Request, token string) (*authz.User
 		return nil, errUnauthenticated
 	}
 
-	// The teams decide and are written into audit entries: a token with an
-	// unreasonable number of them is not a login.
-	if len(claims.Teams) > authz.MaxTokenTeams {
-		return nil, fmt.Errorf("%w: the token names %d teams, more than %d",
-			errUnauthenticated, len(claims.Teams), authz.MaxTokenTeams)
+	var teams []string
+	if a.teams {
+		teams = claims.Teams
 	}
 
-	u := &authz.User{Actor: actor, Teams: claims.Teams, Services: claims.Services}
+	// The teams decide and are written into audit entries: a token with an
+	// unreasonable number of them is not a login.
+	if len(teams) > authz.MaxTokenTeams {
+		return nil, fmt.Errorf("%w: the token names %d teams, more than %d",
+			errUnauthenticated, len(teams), authz.MaxTokenTeams)
+	}
+
+	u := &authz.User{Actor: actor, Teams: teams, Services: claims.Services}
 
 	// The verifier refuses a token without an expiry.
 	if claims.ExpiresAt != nil {

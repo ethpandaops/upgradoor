@@ -421,6 +421,10 @@ func TestWireFiles(t *testing.T) {
 	h.sched.Set(func(f *controllertest.Scheduler) {
 		f.CurrentPlan.Gate.Network = h.beacon.Network
 		f.CurrentPlan.DeployWindow = scheduler.DeployWindow{Open: true, Until: &until}
+		f.CurrentPlan.HostGroups = map[string]scheduler.HostGroupPlan{
+			"":        {Hosts: 2, Budget: f.CurrentPlan.Budget, Network: true, WindowOpen: true},
+			"storage": {Hosts: 1, Paused: true, WindowNext: &until, Busy: "backup running"},
+		}
 	})
 	h.start()
 

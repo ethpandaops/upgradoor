@@ -25,6 +25,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/store"
 	"github.com/ethpandaops/upgradoor/pkg/controller/upstream"
 	"github.com/ethpandaops/upgradoor/pkg/controller/validators"
+	"github.com/ethpandaops/upgradoor/pkg/controller/views"
 	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/registryauth"
 )
@@ -171,6 +172,7 @@ func New(log logrus.FieldLogger, cfg *Config) (Service, error) {
 		UIScript:               cfg.UI.Script,
 		UIScriptIntegrity:      cfg.UI.ScriptIntegrity,
 		Pprof:                  cfg.UI.Pprof,
+		Modules:                views.Modules{Network: cfg.Network.Enabled(), Teams: cfg.Modules.Teams},
 		Store:                  c.store,
 		Scheduler:              c.scheduler,
 		Beacon:                 c.beacon,

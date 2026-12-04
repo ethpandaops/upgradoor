@@ -246,3 +246,20 @@ func TestUncoveredClient(t *testing.T) {
 	assert.Contains(t, authz.UncoveredClient([]string{"somebody"}, "geth", hosts),
 		"(owners: geth)", "the team of a container is its only owner")
 }
+
+// TestClientsWithoutTeamsModule: without the teams module there are no
+// client routes and no client actions.
+func TestClientsWithoutTeamsModule(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Modules = views.Modules{Network: true} })
+	clientFixture(h)
+
+	assert.Equal(t, http.StatusNotFound, h.get("/api/v1/clients").Code)
+	assert.Equal(t, http.StatusNotFound, h.get("/api/v1/clients/geth/hosts").Code)
+
+	for _, action := range []string{"client-policy", "client-override"} {
+		assert.NotContains(t, h.srv.actions(), action)
+		assert.Equal(t, http.StatusNotFound, h.sendJSON(http.MethodPost, "/api/v1/actions/"+action, `{}`).Code, action)
+	}
+
+	assert.Empty(t, h.sched.Recorded())
+}

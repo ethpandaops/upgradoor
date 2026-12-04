@@ -87,6 +87,18 @@ type Config struct {
 	// subresource integrity hash; absent when there is none.
 	UIScript          string `json:"uiScript,omitempty"`
 	UIScriptIntegrity string `json:"uiScriptIntegrity,omitempty"`
+	// Modules are the optional features this controller runs.
+	Modules Modules `json:"modules"`
+}
+
+// Modules are the optional features of a controller.
+type Modules struct {
+	// Network: an Ethereum network is watched (beacon gate, slots,
+	// validators).
+	Network bool `json:"network"`
+	// Teams: the client teams own containers and act on them through the
+	// team_* features; the clients views and actions exist.
+	Teams bool `json:"teams"`
 }
 
 // PublicImageRef is the public description of one running image.
