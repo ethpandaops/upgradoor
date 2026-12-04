@@ -191,6 +191,7 @@ export type SortKey =
   | 'slot'
   | 'cpu'
   | 'memory'
+  | 'disk'
   | 'busy'
   | 'checks';
 
@@ -225,6 +226,7 @@ function sortValue(row: HostRow, key: SortKey): string | number | undefined {
       return s?.plan.slot;
     case 'cpu':
     case 'memory':
+    case 'disk':
       return s?.usage?.[key];
     case 'busy':
       return s?.plan.busy;

@@ -59,6 +59,7 @@ describe('ClientsTab', () => {
     const table = screen.getByRole('table', { name: 'Hosts of lighthouse' });
     expect(within(table).getByRole('columnheader', { name: 'CPU' })).toBeInTheDocument();
     expect(within(table).getByRole('meter', { name: 'Memory of lighthouse-geth-1' })).toBeInTheDocument();
+    expect(within(table).getByRole('meter', { name: 'Disk of lighthouse-geth-1' })).toBeInTheDocument();
 
     // How many hosts deviate, as chips that filter the list.
     expect(within(config).getByRole('group', { name: 'Hosts that deviate' })).toHaveTextContent(

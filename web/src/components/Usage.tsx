@@ -3,14 +3,16 @@
 
 import type { ReactNode } from 'react';
 
-import type { ContainerStats, HostListing, Resources } from '../api/types';
+import type { ContainerStats, HostListing, HostUsage, Resources } from '../api/types';
 import { formatBytes, formatPercent, plural } from '../lib/format';
 import {
   CRITICAL_AT,
   USAGE_LABEL,
   USAGE_METRICS,
   WARN_AT,
+  diskPercent,
   fleetUsage,
+  fullestDisk,
   memoryPercent,
   usageLevel,
   usageWord,
@@ -54,6 +56,27 @@ export function UsageCell({ value, label }: { value: number | undefined; label: 
 }
 
 /**
+ * DiskCell is the fullest filesystem of a table row; with more than one, a
+ * "+N" and a tooltip with every filesystem.
+ */
+export function DiskCell({ usage, host }: { usage: HostUsage | undefined; host: string }) {
+  const fullest = fullestDisk(usage);
+  if (!fullest) return <Dash />;
+  const disks = usage?.disks ?? [];
+  const more = disks.length - 1;
+
+  return (
+    <span
+      className="flex items-center gap-1.5"
+      title={disks.map(d => `${d.mount}  ${formatPercent(d.used)}`).join('\n')}
+    >
+      <UsageBar value={fullest.used} label={usageLabel('disk', host)} />
+      {more > 0 && <span className="text-faint tabular-nums">+{more}</span>}
+    </span>
+  );
+}
+
+/**
  * FleetUsage is the fleet summary above the host table: per metric the
  * average, the busiest host and how many hosts are at 80% and 90% or more. A
  * tile narrows the table to the hosts at 80% or more; again, it lifts that.
@@ -71,7 +94,7 @@ export function FleetUsage({
   if (USAGE_METRICS.every(m => fleet[m].known === 0)) return null;
 
   return (
-    <div role="group" aria-label="Fleet resources" className="grid gap-2 sm:grid-cols-2">
+    <div role="group" aria-label="Fleet resources" className="grid gap-2 sm:grid-cols-3">
       {USAGE_METRICS.map(metric => {
         const m = fleet[metric];
         const word = usageWord(metric, WARN_AT);
@@ -106,6 +129,7 @@ export function FleetUsage({
               <span className="flex min-w-0 items-center gap-1.5 text-muted">
                 worst
                 <span className="min-w-0 truncate font-medium text-foreground">{m.worst.host}</span>
+                {m.worst.detail && <span className="min-w-0 truncate font-mono">{m.worst.detail}</span>}
                 <span className={cx('tabular-nums', LEVEL_TEXT[usageLevel(m.worst.value)])}>
                   {formatPercent(m.worst.value)}
                 </span>
@@ -113,7 +137,7 @@ export function FleetUsage({
             ) : (
               <span className="text-faint">no host reports it yet</span>
             )}
-            <span className="flex gap-3 tabular-nums">
+            <span className="flex flex-wrap gap-x-3 tabular-nums">
               <span className={m.warning > 0 ? 'text-warning' : 'text-faint'}>
                 {m.warning} ≥{WARN_AT}%
               </span>
@@ -139,7 +163,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** HostResources is a host's processor, memory and swap. */
+/** HostResources is a host's processor, memory, swap and filesystems. */
 export function HostResources({ resources: r }: { resources: Resources }) {
   const mem = memoryPercent(r.memory);
   const swapPercent = r.memory.swapTotal > 0 ? (r.memory.swapUsed / r.memory.swapTotal) * 100 : undefined;
@@ -179,6 +203,26 @@ export function HostResources({ resources: r }: { resources: Resources }) {
             label="Swap used"
             detail={`${formatBytes(r.memory.swapUsed)} of ${formatBytes(r.memory.swapTotal)}`}
           />
+        )}
+      </Row>
+      <Row label="disks">
+        {r.disks === undefined || r.disks.length === 0 ? (
+          <Dash />
+        ) : (
+          <ul className="flex flex-col gap-y-1">
+            {r.disks.map(d => (
+              <li key={d.mount} className="grid grid-cols-[minmax(0,10rem)_1fr] items-center gap-x-3">
+                <span className="truncate font-mono" title={d.mount}>
+                  {d.mount}
+                </span>
+                <UsageBar
+                  value={diskPercent(d) ?? 0}
+                  label={`Disk used on ${d.mount}`}
+                  detail={`${formatBytes(d.used)} of ${formatBytes(d.total)}`}
+                />
+              </li>
+            ))}
+          </ul>
         )}
       </Row>
     </dl>

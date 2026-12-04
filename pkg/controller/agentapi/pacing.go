@@ -4,6 +4,8 @@ import (
 	"math/rand/v2"
 	"sync"
 	"time"
+
+	"github.com/ethpandaops/upgradoor/pkg/controller/views"
 )
 
 // Sync pacing: every answer to a sync tells the agent when to sync next. An
@@ -60,10 +62,13 @@ type pacer struct {
 	lastPrune time.Time
 }
 
-// pacedHost is one host as the pacer counts it.
+// pacedHost is one host as the pacer counts it, and the usage key of its
+// last sync (usageMoved).
 type pacedHost struct {
-	at   time.Time
-	busy bool
+	at         time.Time
+	busy       bool
+	usage      views.UsageKey
+	usageKnown bool
 }
 
 func newPacer() *pacer {
@@ -117,7 +122,9 @@ func (p *pacer) ask(host string, now time.Time, busy bool, pc pace) time.Duratio
 		p.busy++
 	}
 
-	p.seen[host] = pacedHost{at: now, busy: busy}
+	h := p.seen[host]
+	h.at, h.busy = now, busy
+	p.seen[host] = h
 	p.mu.Unlock()
 
 	base := pc.idle
@@ -126,6 +133,25 @@ func (p *pacer) ask(host string, now time.Time, busy bool, pc pace) time.Duratio
 	}
 
 	return scaled(base, 1+pacingJitter*(2*rand.Float64()-1)) //nolint:gosec // jitter only
+}
+
+// usageMoved records the usage key of a host's sync and reports whether it
+// differs from that of its previous one. A host ask has not seen is not
+// tracked.
+func (p *pacer) usageMoved(host string, key views.UsageKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	h, ok := p.seen[host]
+	if !ok {
+		return false
+	}
+
+	moved := h.usageKnown && h.usage != key
+	h.usage, h.usageKnown = key, true
+	p.seen[host] = h
+
+	return moved
 }
 
 // prune forgets hosts that stopped syncing, at most once a minute.

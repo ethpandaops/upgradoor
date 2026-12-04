@@ -1,8 +1,8 @@
 // Package resources reads the host's resource use: processor and memory
-// from /proc, and each running managed container's processor and memory use
-// from its cgroup (cgroups v2). It
-// reads files only, which the agent's unprivileged user may, and keeps the
-// previous counters to turn them into rates.
+// from /proc, its filesystems with statfs, and each running managed
+// container's processor and memory use from its cgroup (cgroups v2). It
+// reads only what the agent's unprivileged user may, and keeps the previous
+// counters to turn them into rates.
 package resources
 
 import (
@@ -80,6 +80,13 @@ func (s *sampler) Sample(_ context.Context, containers []protocol.Container) Sam
 	if err := s.readMemory(&out.Host.Memory); err != nil {
 		s.log.WithError(err).Debug("Cannot read the memory use")
 	}
+
+	disks, err := s.readDisks()
+	if err != nil {
+		s.log.WithError(err).Debug("Cannot read the disk use")
+	}
+
+	out.Host.Disks = disks
 
 	out.Containers = s.readContainers(containers, out.Host.CPU.Cores)
 

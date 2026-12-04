@@ -88,6 +88,17 @@ func TestNewHostUsage(t *testing.T) {
 	assert.Nil(t, NewHostUsage(&protocol.Resources{}), "nothing known")
 	assert.Equal(t, &HostUsage{Memory: got.Memory}, NewHostUsage(&protocol.Resources{Memory: res.Memory}),
 		"no busy share before the agent's second reading")
+	assert.Nil(t, got.Disk, "an older agent reports no disks")
+
+	res.Disks = []protocol.DiskStats{
+		{Mount: "/", Total: 100, Used: 40, Available: 55},
+		{Mount: "/data", Total: 1000, Used: 900, Available: 50},
+		{Mount: "/empty"},
+	}
+	got = NewHostUsage(res)
+	require.NotNil(t, got.Disk)
+	assert.Equal(t, 95, *got.Disk, "the fullest, as df rounds it")
+	assert.Equal(t, []DiskUsage{{Mount: "/", Used: 43}, {Mount: "/data", Used: 95}}, got.Disks)
 }
 
 // An image rollout names what its policy comes from; other rollouts name

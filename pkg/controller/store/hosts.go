@@ -130,8 +130,8 @@ func (p *storedSync) confirms(in *HostSync, roles, statusHash string) bool {
 
 // confirmSync writes what a confirming sync changes: the time, the asked
 // sync interval and the status, which differs from the stored one only in
-// what the hash leaves out (the clock, the uptime, the probes' heads and
-// peer counts).
+// what the hash leaves out (the clock, the uptime, the resource readings,
+// the probes' heads and peer counts).
 func (s *sqliteStore) confirmSync(
 	ctx context.Context, tx *sql.Tx, in *HostSync, at time.Time, status sql.NullString,
 ) (*fleet.Host, error) {
@@ -164,10 +164,12 @@ func encodeSync(in *HostSync) (roles string, status sql.NullString, hash string,
 		return roles, status, "", nil
 	}
 
-	// The hash leaves out the fields that change on every sync, and the
-	// progress of a pull, which the scheduler's next tick takes over.
+	// The hash leaves out the fields that change on every sync, the
+	// resource readings, and the progress of a pull, which the scheduler's
+	// next tick takes over.
 	steady := *in.Request
 	steady.SentAt, steady.UptimeSeconds = time.Time{}, 0
+	steady.Resources, steady.Containers = protocol.Resources{}, steadyContainers(in.Request.Containers)
 	steady.Node = steadyNode(in.Request.Node)
 	steady.Operation = steadyOperation(in.Request.Operation)
 	steady.Busy, steady.Checks = steadyBusy(in.Request.Busy), steadyChecks(in.Request.Checks)
@@ -207,6 +209,17 @@ func steadyNode(n protocol.NodeHealth) protocol.NodeHealth {
 		cl := *n.CL
 		cl.HeadSlot, cl.SyncDistance, cl.Peers = 0, 0, min(max(cl.Peers, 0), 1)
 		out.CL = &cl
+	}
+
+	return out
+}
+
+// steadyContainers is the containers without their resource use, which
+// nothing but the views reads.
+func steadyContainers(containers []protocol.Container) []protocol.Container {
+	out := slices.Clone(containers)
+	for i := range out {
+		out[i].Stats = nil
 	}
 
 	return out

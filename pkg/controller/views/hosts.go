@@ -178,11 +178,49 @@ func NewHostUsage(r *protocol.Resources) *HostUsage {
 		out.Memory = wholePercent(mem)
 	}
 
-	if out == (HostUsage{}) {
+	for _, d := range r.Disks {
+		pct, ok := d.UsedPercent()
+		if !ok {
+			continue
+		}
+
+		out.Disks = append(out.Disks, DiskUsage{Mount: d.Mount, Used: pct})
+
+		if out.Disk == nil || pct > *out.Disk {
+			out.Disk = &pct
+		}
+	}
+
+	if out.CPU == nil && out.Memory == nil && out.Disk == nil {
 		return nil
 	}
 
 	return &out
+}
+
+// UsageKey is a host's usage in the steps its host row follows: CPU and
+// memory in 5-point buckets, the fullest disk in whole percents, and the
+// number of filesystems; -1 is unknown. The status hash leaves the readings
+// out, so a row lags less than a step behind them.
+type UsageKey struct {
+	cpu, memory, disk, disks int
+}
+
+// NewUsageKey is the key of u.
+func NewUsageKey(u *HostUsage) UsageKey {
+	if u == nil {
+		return UsageKey{cpu: -1, memory: -1, disk: -1}
+	}
+
+	bucket := func(v *int, step int) int {
+		if v == nil {
+			return -1
+		}
+
+		return *v / step
+	}
+
+	return UsageKey{cpu: bucket(u.CPU, 5), memory: bucket(u.Memory, 5), disk: bucket(u.Disk, 1), disks: len(u.Disks)}
 }
 
 func wholePercent(v float64) *int {

@@ -1,0 +1,21 @@
+24 30 0:22 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+25 30 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:13 - proc proc rw
+26 30 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=32818168k,nr_inodes=8204542,mode=755
+28 30 0:25 / /run rw,nosuid,nodev,noexec,relatime shared:5 - tmpfs tmpfs rw,size=6568984k,mode=755
+30 1 9:2 / / rw,relatime shared:1 - ext4 /dev/md2 rw,stripe=256
+31 24 0:26 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime shared:9 - cgroup2 cgroup2 rw,nsdelegate,memory_recursiveprot
+32 30 9:1 / /boot rw,relatime shared:31 - ext4 /dev/md1 rw
+33 32 259:2 / /boot/efi rw,relatime shared:33 - vfat /dev/nvme0n1p1 rw,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro
+34 30 253:0 / /data rw,noatime shared:35 - xfs /dev/mapper/vg0-data rw,attr2,inode64,logbufs=8,logbsize=32k,noquota
+35 30 253:0 /docker /var/lib/docker rw,noatime shared:35 - xfs /dev/mapper/vg0-data rw,attr2,inode64,logbufs=8,logbsize=32k,noquota
+36 30 9:2 /tmp/systemd-private-1a2b-upgradoor-agent.service-Xy/tmp /tmp rw,relatime shared:1 - ext4 /dev/md2 rw,stripe=256
+37 30 7:0 / /snap/core22/1380 ro,nodev,relatime shared:37 - squashfs /dev/loop0 ro,errors=continue,threads=single
+38 30 8:17 / /mnt/backup ro,relatime shared:38 - ext4 /dev/sdb1 ro
+39 30 8:33 / /mnt/usb\040stick rw,relatime shared:39 - exfat /dev/sdc1 rw,fmask=0022,dmask=0022
+40 30 9:2 / /srv/readonly-view ro,relatime shared:1 - ext4 /dev/md2 rw,stripe=256
+41 35 0:50 / /var/lib/docker/overlay2/4f1e/merged rw,relatime - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/ABC:/var/lib/docker/overlay2/l/DEF,upperdir=/var/lib/docker/overlay2/4f1e/diff,workdir=/var/lib/docker/overlay2/4f1e/work
+42 35 0:51 / /var/lib/docker/containers/4f1e/mounts/shm rw,nosuid,nodev,noexec,relatime - tmpfs shm rw,size=65536k
+43 28 0:4 net:[4026532391] /run/docker/netns/1c2d rw shared:40 - nsfs nsfs rw
+44 24 0:52 / /proc/sys/fs/binfmt_misc rw,relatime shared:41 - autofs systemd-1 rw,fd=30,pgrp=1
+45 30 0:53 / /var/lib/lxcfs rw,nosuid,nodev,relatime shared:42 - fuse.lxcfs lxcfs rw,user_id=0,group_id=0,allow_other
+46 24 0:54 / /sys/firmware/efi/efivars rw,nosuid,nodev,noexec,relatime shared:8 - efivarfs efivarfs rw

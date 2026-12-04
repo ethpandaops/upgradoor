@@ -18,6 +18,7 @@ import type {
   ContainerOverride,
   ContainerStats,
   ContainerKind,
+  DiskStats,
   HostDetail,
   HostGroupSettings,
   Lease,
@@ -778,7 +779,9 @@ const GIB = 2 ** 30;
 /**
  * hostResources is a host's resource use: most hosts are comfortable, every
  * eleventh is busy and every thirteenth is short of memory, so the fleet
- * summary and the colours have something to show.
+ * summary and the colours have something to show. Every host has a root
+ * filesystem with /boot and /boot/efi, every fifth an LVM /data, and one root
+ * is nearly full.
  */
 function hostResources(host: string, index: number): Resources {
   const cores = [8, 16, 32][hash(`cores/${host}`) % 3] ?? 16;
@@ -796,7 +799,23 @@ function hostResources(host: string, index: number): Resources {
       swapTotal,
       swapUsed: swapTotal > 0 ? Math.round(swapTotal * (memShare > 0.9 ? 0.6 : 0.02)) : 0,
     },
+    disks: [
+      disk(
+        '/',
+        ([1800, 3600, 7200][hash(`disk/${host}`) % 3] ?? 3600) * GIB,
+        index === 3 ? 0.93 : 0.2 + (hash(`du/${host}`) % 40) / 100
+      ),
+      disk('/boot', GIB, 0.21),
+      disk('/boot/efi', GIB / 2, 0.01),
+      ...(index % 5 === 1 ? [disk('/data', 8192 * GIB, 0.45 + (hash(`data/${host}`) % 30) / 100)] : []),
+    ],
   };
+}
+
+/** disk is a filesystem with share of its size used and 5% reserved, as ext4 keeps it. */
+function disk(mount: string, total: number, share: number): DiskStats {
+  const used = Math.round(total * share);
+  return { mount, total, used, available: Math.max(0, Math.round(total * 0.95) - used) };
 }
 
 /** containerStats is a running managed container's share of its host: the EL takes the most. */

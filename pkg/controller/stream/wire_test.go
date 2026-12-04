@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -570,6 +571,17 @@ func largeFleet(n int) []views.HostSummary {
 			Plan:          scheduler.HostPlan{Slot: scheduler.SlotIdle, Weight: 256, Live: 256, LiveKnown: true},
 		}
 
+		busy := float64(i % 100)
+		sum.Resources = &protocol.Resources{
+			CPU:    protocol.CPUStats{Cores: 32, Load1: 4, Load5: 4, Load15: 4, Busy: &busy},
+			Memory: protocol.MemoryStats{Total: 128 << 30, Available: uint64(i%128) << 30},
+			Disks: []protocol.DiskStats{
+				{Mount: "/", Total: 4 << 40, Used: uint64(i) << 30, Available: (4<<40 - uint64(i)<<30) * 9 / 10},
+				{Mount: "/boot", Total: 1 << 30, Used: 200 << 20, Available: 700 << 20},
+				{Mount: "/boot/efi", Total: 512 << 20, Used: 6 << 20, Available: 506 << 20},
+			},
+		}
+
 		if i%10 == 0 {
 			sum.Needs = []protocol.Need{{
 				ID: fleetHash("need", name)[:16], Kind: protocol.NeedImage,
@@ -619,7 +631,7 @@ func TestWireHostTableOfALargeFleet(t *testing.T) {
 	cached := time.Since(start)
 
 	assert.Empty(t, again.diff(doc), "nothing changed")
-	assert.Less(t, len(full)/n, 300, "bytes per host")
+	assert.Less(t, len(full)/n, 320, "bytes per host")
 	t.Logf("host table of %d hosts: %d bytes, %d per host; first build %s, a build without changes %s",
 		n, len(full), len(full)/n, first, cached)
 
@@ -632,6 +644,19 @@ func TestWireHostTableOfALargeFleet(t *testing.T) {
 	sums[6].Group = "ci"         // a new certificate, the same status
 	sums[7].Plan.Busy = "job: build"
 
+	// Usage moves with the same status hash: a row follows it in steps.
+	nudge := func(i int, busy float64, rootUsed uint64) {
+		r := *sums[i].Resources
+		r.CPU.Busy = &busy
+		r.Disks = slices.Clone(r.Disks)
+		r.Disks[0].Used += rootUsed
+		r.Disks[0].Available -= rootUsed
+		sums[i].Resources = &r
+	}
+	nudge(10, 11, 1<<20) // 10% -> 11%, a few MB more: the same steps
+	nudge(11, 15, 0)     // 11% -> 15%: the next CPU step
+	nudge(12, 12, 2<<40) // the root filesystem the fullest one
+
 	patch, err := json.Marshal(build().diff(again))
 	require.NoError(t, err)
 	assert.Contains(t, string(patch), sums[3].Name)
@@ -639,6 +664,9 @@ func TestWireHostTableOfALargeFleet(t *testing.T) {
 	assert.NotContains(t, string(patch), sums[5].Name)
 	assert.Contains(t, string(patch), sums[6].Name)
 	assert.Contains(t, string(patch), sums[7].Name)
+	assert.NotContains(t, string(patch), sums[10].Name)
+	assert.Contains(t, string(patch), sums[11].Name)
+	assert.Contains(t, string(patch), sums[12].Name)
 }
 
 // The host groups are those of the plan and those with settings of their

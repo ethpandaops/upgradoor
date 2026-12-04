@@ -253,6 +253,16 @@ type HostUsage struct {
 	CPU *int `json:"cpu,omitempty"`
 	// Memory is the share not available; absent when unknown.
 	Memory *int `json:"memory,omitempty"`
+	// Disk is the Use% of the fullest filesystem; absent when the agent
+	// reports none. Disks are the filesystems the agent reports.
+	Disk  *int        `json:"disk,omitempty"`
+	Disks []DiskUsage `json:"disks,omitempty"`
+}
+
+// DiskUsage is a filesystem in brief: its mount point and Use%.
+type DiskUsage struct {
+	Mount string `json:"mount"`
+	Used  int    `json:"used"`
 }
 
 // ContainerName is the name of a container in a listing. Names repeat from

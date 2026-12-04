@@ -41,7 +41,7 @@ import {
 } from '../components/primitives';
 import { BulkAction, IntentAction, SelectionBar } from '../components/SelectionBar';
 import { CLIENT_STATE_LABEL, CLIENT_STATE_MEANING, ClientStateBadge, OfflineBadge } from '../components/status';
-import { ContainerUsage, UsageCell, usageLabel } from '../components/Usage';
+import { ContainerUsage, DiskCell, UsageCell, usageLabel } from '../components/Usage';
 import { useClientHosts } from '../hooks/useClientHosts';
 import { useDebounced } from '../hooks/useDebounced';
 import { useHashSub } from '../hooks/useHashTab';
@@ -303,7 +303,7 @@ function ClientPage({
   // The resource columns are for a login that reads the hosts' system: in full, or on the hosts its team owns.
   const { hostDetails } = usePermissions();
   const usage = hostDetails || rows.some(r => r.usage !== undefined);
-  const columns = usage ? 7 : 5;
+  const columns = usage ? 8 : 5;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
   // Names of a whole-filter selection come from the controller when an action is chosen.
@@ -580,6 +580,9 @@ function ClientPage({
                         </Th>
                         <Th className="w-24" title="Memory not available">
                           Memory
+                        </Th>
+                        <Th className="w-28" title="Use of the fullest filesystem">
+                          Disk
                         </Th>
                       </>
                     )}
@@ -1230,6 +1233,9 @@ function ClientHostRow({
             </Td>
             <Td>
               <UsageCell value={row.usage?.memory} label={usageLabel('memory', row.host)} />
+            </Td>
+            <Td>
+              <DiskCell usage={row.usage} host={row.host} />
             </Td>
           </>
         )}

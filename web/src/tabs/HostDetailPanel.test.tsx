@@ -91,6 +91,9 @@ describe('HostDrawer overview', () => {
     expect(resources).toHaveTextContent(/\d+ cores · load [\d.]+ \/ [\d.]+ \/ [\d.]+/);
     expect(resources).toHaveTextContent(/GiB of \d+ GiB/);
     expect(within(resources).getByRole('meter', { name: 'CPU busy' })).toBeInTheDocument();
+    expect(within(resources).getByRole('meter', { name: 'Disk used on /boot' })).toHaveAttribute('aria-valuenow', '23');
+    expect(resources).toHaveTextContent(/\/boot23%215 MiB of 1 GiB/);
+    expect(within(resources).getByRole('meter', { name: 'Disk used on /boot/efi' })).toBeInTheDocument();
   });
 
   it('says what a host without a lease is not ready for', async () => {

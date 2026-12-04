@@ -52,6 +52,7 @@ const (
 	SecretBusyError     = "zz lock check: open /run/zzlock: permission denied"
 	SecretCheckError    = "zz api 10.77.0.11:5000 answered 503"
 	SecretHookOutput    = "zz stopped zzrunner.service"
+	SecretDiskMount     = "/srv/zzchain"
 	// Teams are team names; these two carry no "zz", so the catch-all below
 	// is not what finds them.
 	SecretOwnerEL = "qq-stealth-el-team"
@@ -68,7 +69,7 @@ var LeakSecrets = []string{
 	SecretReadiness, SecretPeerLayer, SecretPauseReason,
 	SecretAuditActor, SecretFlag, SecretActionName, SecretActionOutput, SecretOwnerEL, SecretOwnerCL,
 	SecretRangesError, SecretSettingsKey, SecretBusyReason, SecretBusyError, SecretCheckError, SecretHookOutput,
-	"zz", "10.77.", "cluster.local",
+	SecretDiskMount, "zz", "10.77.", "cluster.local",
 }
 
 // AdminSecrets are the values of the leak fixture that only the admin pages
@@ -178,6 +179,10 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 			Resources: protocol.Resources{
 				CPU:    protocol.CPUStats{Cores: 16, Load1: 2.5, Load5: 2, Load15: 1.5, Busy: &busy},
 				Memory: protocol.MemoryStats{Total: 64 << 30, Available: 20 << 30, SwapTotal: 8 << 30},
+				Disks: []protocol.DiskStats{
+					{Mount: "/", Total: 400 << 30, Used: 120 << 30, Available: 260 << 30},
+					{Mount: SecretDiskMount, Total: 4 << 40, Used: 3 << 40, Available: 800 << 30},
+				},
 			},
 			InventoryHash: "inv-hash",
 			Needs:         needs,

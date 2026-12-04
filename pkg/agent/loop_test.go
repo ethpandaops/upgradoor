@@ -202,6 +202,7 @@ func TestSyncReportsTheHost(t *testing.T) {
 		Host: protocol.Resources{
 			CPU:    protocol.CPUStats{Cores: 8, Busy: &busy},
 			Memory: protocol.MemoryStats{Total: 1 << 34},
+			Disks:  []protocol.DiskStats{{Mount: "/", Total: 1 << 40, Used: 1 << 39, Available: 1 << 38}},
 		},
 		Containers: map[string]protocol.ContainerStats{"geth": {CPU: &busy, Memory: 1 << 30}},
 	})
@@ -231,6 +232,8 @@ func TestSyncReportsTheHost(t *testing.T) {
 	assert.Nil(t, req.Node.EL, "no probe, no node health")
 	assert.Equal(t, 8, req.Resources.CPU.Cores)
 	assert.Equal(t, uint64(1<<34), req.Resources.Memory.Total)
+	assert.Equal(t, []protocol.DiskStats{{Mount: "/", Total: 1 << 40, Used: 1 << 39, Available: 1 << 38}},
+		req.Resources.Disks)
 	assert.Equal(t, []protocol.BusyState{
 		{Name: "snapshot", Busy: true, Reason: "running", Scope: protocol.BusyScopeGroup},
 	}, req.Busy)

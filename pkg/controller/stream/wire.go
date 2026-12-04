@@ -74,7 +74,7 @@ var wireRefFields = []string{
 	"newestKernel", "prettyName", "versionId", "arch", "grantedBy", "createdBy", "actor",
 	"action", "origin", "layer", "by", "after", "rollout", "target", "localReason",
 	"timingError", "health", "from", "to", "candidate", "current", "host", "description", "feature",
-	"group",
+	"group", "mount",
 }
 
 var (
@@ -863,6 +863,7 @@ type hostRowKey struct {
 	plan         planKey
 	holdRequests string
 	unplanned    bool
+	usage        views.UsageKey
 }
 
 // planKey is a scheduler.HostPlan but its HoldRequests.
@@ -915,6 +916,7 @@ func addHosts(
 				busy: sum.Plan.Busy,
 			},
 			holdRequests: holdRequestsKey(sum.Plan.HoldRequests), unplanned: !planned(sum.Name),
+			usage: views.NewUsageKey(views.NewHostUsage(sum.Resources)),
 		}
 
 		if sum.Stale {

@@ -27,7 +27,7 @@ import {
   type SortDirection,
 } from '../components/primitives';
 import { ClientBadge, OfflineBadge } from '../components/status';
-import { FleetUsage, UsageCell, usageLabel } from '../components/Usage';
+import { DiskCell, FleetUsage, UsageCell, usageLabel } from '../components/Usage';
 import { absoluteTime, displayImage, formatDuration, formatPercent, isZeroTime, plural } from '../lib/format';
 import { hostActionIntent } from '../lib/hostActions';
 import { holdIntent } from '../lib/intents';
@@ -63,7 +63,7 @@ interface HostColumns {
 
 /** privateColumns is the number of columns after the clients' that a login sees. */
 function privateColumns(c: HostColumns): number {
-  return 3 + (c.details ? 5 : 0) + (c.node ? (c.attesting ? 1 : 0) : 2);
+  return 3 + (c.details ? 6 : 0) + (c.node ? (c.attesting ? 1 : 0) : 2);
 }
 
 function columnCount(c: HostColumns): number {
@@ -551,6 +551,7 @@ function HostTable({
                 <>
                   <SortTh columns={[sortColumn('cpu', 'CPU', 'CPU busy since the previous sync')]} />
                   <SortTh columns={[sortColumn('memory', 'Memory', 'Memory not available')]} />
+                  <SortTh columns={[sortColumn('disk', 'Disk', 'Use of the fullest filesystem')]} />
                   <SortTh columns={[sortColumn('kernel', 'Kernel')]} />
                   <SortTh className="hidden xl:table-cell" columns={[sortColumn('uptime', 'Uptime')]} />
                   <SortTh columns={[sortColumn('security', 'Updates', 'Pending package updates')]} />
@@ -876,6 +877,9 @@ function PrivateCells({ row, summary: s, cols }: { row: HostRow; summary: HostLi
           </Td>
           <Td>
             <UsageCell value={s.usage?.memory} label={usageLabel('memory', s.name)} />
+          </Td>
+          <Td>
+            <DiskCell usage={s.usage} host={s.name} />
           </Td>
           <Td>
             <span className="flex items-baseline gap-2" title={`${s.os.prettyName} (${s.os.arch})`}>

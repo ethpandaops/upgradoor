@@ -3,19 +3,23 @@ package resources
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
 const (
-	pathStat    = "/proc/stat"
-	pathLoadavg = "/proc/loadavg"
-	pathMeminfo = "/proc/meminfo"
+	pathStat      = "/proc/stat"
+	pathLoadavg   = "/proc/loadavg"
+	pathMeminfo   = "/proc/meminfo"
+	pathMountinfo = "/proc/self/mountinfo"
 )
 
 // cpuTimes are the aggregate CPU counters of /proc/stat in clock ticks.
@@ -183,4 +187,103 @@ func parseMeminfo(raw []byte) protocol.MemoryStats {
 	out.SwapUsed = out.SwapTotal - min(swapFree, out.SwapTotal)
 
 	return out
+}
+
+// readDisks reads the filesystems of /proc/self/mountinfo that diskMounts
+// keeps; a mount point statfs cannot read is left out. The largest
+// MaxDisks are kept, sorted by mount point.
+func (s *sampler) readDisks() ([]protocol.DiskStats, error) {
+	raw, err := os.ReadFile(s.path(pathMountinfo))
+	if err != nil {
+		return nil, fmt.Errorf("read mountinfo: %w", err)
+	}
+
+	mounts := diskMounts(raw)
+	out := make([]protocol.DiskStats, 0, len(mounts))
+
+	for _, mount := range mounts {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(s.path(mount), &st); err != nil || st.Blocks == 0 {
+			continue
+		}
+
+		size := uint64(st.Bsize)
+		out = append(out, protocol.DiskStats{
+			Mount:     mount,
+			Total:     st.Blocks * size,
+			Used:      (st.Blocks - min(st.Bfree, st.Blocks)) * size,
+			Available: st.Bavail * size,
+		})
+	}
+
+	slices.SortStableFunc(out, func(a, b protocol.DiskStats) int { return cmp.Compare(b.Total, a.Total) })
+	out = out[:min(len(out), protocol.MaxDisks)]
+	slices.SortFunc(out, func(a, b protocol.DiskStats) int { return strings.Compare(a.Mount, b.Mount) })
+
+	return out, nil
+}
+
+// diskMounts are the mount points of the writable block-backed filesystems
+// of a mountinfo: a source below /dev/ and a superblock that is not
+// read-only. Pseudo filesystems (proc, tmpfs, overlay, nsfs, fuse, ...) have
+// no such source. Of the mounts of one device the shortest mount point is
+// kept. The result is sorted.
+func diskMounts(raw []byte) []string {
+	byDevice := make(map[string]string, 8)
+
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	for scanner.Scan() {
+		// id parent major:minor root mount options [optional...] - type source super
+		fields := strings.Fields(scanner.Text())
+
+		sep := slices.Index(fields, "-")
+		if sep < 6 || len(fields) < sep+4 {
+			continue
+		}
+
+		source, super := fields[sep+2], fields[sep+3]
+		if !strings.HasPrefix(source, "/dev/") || slices.Contains(strings.Split(super, ","), "ro") {
+			continue
+		}
+
+		mount := unescapeMount(fields[4])
+		if prev, ok := byDevice[source]; !ok || len(mount) < len(prev) || (len(mount) == len(prev) && mount < prev) {
+			byDevice[source] = mount
+		}
+	}
+
+	out := make([]string, 0, len(byDevice))
+	for _, mount := range byDevice {
+		out = append(out, mount)
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// unescapeMount undoes the octal escapes of a mountinfo path (\040 for a
+// space, \011, \012, \134).
+func unescapeMount(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+
+	var b strings.Builder
+
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+4 <= len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(v))
+
+				i += 3
+
+				continue
+			}
+		}
+
+		b.WriteByte(s[i])
+	}
+
+	return b.String()
 }

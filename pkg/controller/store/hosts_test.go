@@ -169,6 +169,20 @@ func TestRecordSyncConfirms(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, moved.Node, stored.Status.Node)
 
+			// The resource readings: stored, but not a change.
+			busy := 42.5
+			used := testRequest(imageNeed("a"))
+			used.Resources = protocol.Resources{
+				CPU:    protocol.CPUStats{Cores: 8, Load1: 3, Busy: &busy},
+				Memory: protocol.MemoryStats{Total: 64 << 30, Available: 9 << 30, SwapUsed: 1 << 20},
+				Disks:  []protocol.DiskStats{{Mount: "/", Total: 1 << 40, Used: 900 << 30, Available: 50 << 30}},
+			}
+			used.Containers[0].Stats = &protocol.ContainerStats{CPU: &busy, Memory: 2 << 30}
+			res = sync(41, used)
+			assert.False(t, res.Changed, "only the resource use moved")
+			assert.Equal(t, used.Resources, res.Host.Status.Resources)
+			assert.Equal(t, used.Containers[0].Stats, res.Host.Status.Containers[0].Stats)
+
 			for name, change := range map[string]func(n *protocol.NodeHealth){
 				"EL syncing":       func(n *protocol.NodeHealth) { n.EL.Syncing = true },
 				"CL not reachable": func(n *protocol.NodeHealth) { n.CL.Reachable = false },

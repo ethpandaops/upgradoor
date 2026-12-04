@@ -152,12 +152,31 @@ export interface Resources {
   };
   /** Bytes; total is 0 when unknown. */
   memory: { total: number; available: number; swapTotal: number; swapUsed: number };
+  /** The writable block-backed filesystems, sorted by mount point; absent from older agents. */
+  disks?: DiskStats[];
+}
+
+/** protocol.DiskStats: one filesystem in bytes, as df counts it; available leaves out the reserved blocks. */
+export interface DiskStats {
+  mount: string;
+  total: number;
+  used: number;
+  available: number;
 }
 
 /** api.HostUsage: a host's resource use in whole percents. */
 export interface HostUsage {
   cpu?: number;
   memory?: number;
+  /** disk is the Use% of the fullest filesystem; disks are all of them. */
+  disk?: number;
+  disks?: DiskUsage[];
+}
+
+/** api.DiskUsage: a filesystem's mount point and Use%. */
+export interface DiskUsage {
+  mount: string;
+  used: number;
 }
 
 /** protocol.ContainerOverride: the override of one managed container, as the host's overrides file states it. */

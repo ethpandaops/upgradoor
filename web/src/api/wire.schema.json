@@ -1,5 +1,5 @@
 {
- "version": "db23e532784b",
+ "version": "bd9a2e8a75f8",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -648,6 +648,34 @@
     "omit": true
    }
   ],
+  "DiskStats": [
+   {
+    "n": "mount",
+    "t": "r"
+   },
+   {
+    "n": "total",
+    "t": "n"
+   },
+   {
+    "n": "used",
+    "t": "n"
+   },
+   {
+    "n": "available",
+    "t": "n"
+   }
+  ],
+  "DiskUsage": [
+   {
+    "n": "mount",
+    "t": "r"
+   },
+   {
+    "n": "used",
+    "t": "n"
+   }
+  ],
   "ELHealth": [
    {
     "n": "reachable",
@@ -907,6 +935,17 @@
    {
     "n": "memory",
     "t": "j",
+    "omit": true
+   },
+   {
+    "n": "disk",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "disks",
+    "t": "a",
+    "of": "DiskUsage",
     "omit": true
    }
   ],
@@ -1732,6 +1771,12 @@
     "n": "memory",
     "t": "o",
     "of": "MemoryStats"
+   },
+   {
+    "n": "disks",
+    "t": "a",
+    "of": "DiskStats",
+    "omit": true
    }
   ],
   "RolloutHost": [

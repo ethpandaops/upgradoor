@@ -24,6 +24,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/httpjson"
 	"github.com/ethpandaops/upgradoor/pkg/controller/store"
+	"github.com/ethpandaops/upgradoor/pkg/controller/views"
 	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
@@ -576,6 +577,7 @@ func (s *Handler) sync(r *http.Request, call *agentRequest) (any, error) {
 	req.Hold.Holds = cleanHolds(req.Hold.Holds)
 	req.Busy = cleanBusy(req.Busy)
 	req.Checks = cleanChecks(req.Checks)
+	req.Resources.Disks = cleanDisks(req.Resources.Disks)
 
 	now := s.now().UTC()
 	remote := s.remoteAddr(r)
@@ -763,12 +765,22 @@ func clipText(s string, n int) string {
 // shortest stale bound the settings allow. Such a sync waits for the
 // scheduler's next tick; nudging it on every sync kept the scheduler
 // reconciling back to back. Its fresh probe values show in the host's
-// details only.
+// details only, its resource use in the host list once it moved a step
+// (views.UsageKey).
 func (s *Handler) recorded(host string, result *store.SyncResult, now time.Time) {
+	var usage *views.HostUsage
+	if result != nil && result.Host != nil && result.Host.Status != nil {
+		usage = views.NewHostUsage(&result.Host.Status.Resources)
+	}
+
+	moved := s.pacer.usageMoved(host, views.NewUsageKey(usage))
+
 	switch {
 	case result == nil || result.Host == nil || result.Changed ||
 		now.Sub(result.PreviousSeen) > result.Host.StaleAfter(fleet.MinHostStaleAfter):
 		s.opts.Scheduler.Nudge()
+		s.opts.Notify()
+	case moved:
 		s.opts.Notify()
 	case s.opts.NotifyHost != nil:
 		s.opts.NotifyHost(host)
@@ -910,6 +922,31 @@ func cleanBusy(in []protocol.BusyState) []protocol.BusyState {
 	}
 
 	return out[:min(len(out), protocol.MaxBusyChecks)]
+}
+
+// cleanDisks keeps the filesystems a host reports with an absolute mount
+// point and a size, the first of each mount point, sorted and at most
+// protocol.MaxDisks, with clipped mount points and used and available
+// within the size.
+func cleanDisks(in []protocol.DiskStats) []protocol.DiskStats {
+	out := make([]protocol.DiskStats, 0, min(len(in), protocol.MaxDisks))
+	seen := make(map[string]struct{}, len(in))
+
+	for _, d := range in {
+		d.Mount = clipText(d.Mount, protocol.MaxDiskMount)
+		if _, dup := seen[d.Mount]; dup || !strings.HasPrefix(d.Mount, "/") || d.Total == 0 {
+			continue
+		}
+
+		seen[d.Mount] = struct{}{}
+		d.Used = min(d.Used, d.Total)
+		d.Available = min(d.Available, d.Total-d.Used)
+		out = append(out, d)
+	}
+
+	slices.SortFunc(out, func(a, b protocol.DiskStats) int { return strings.Compare(a.Mount, b.Mount) })
+
+	return out[:min(len(out), protocol.MaxDisks)]
 }
 
 // cleanChecks keeps the health checks a host reports with a valid name, the

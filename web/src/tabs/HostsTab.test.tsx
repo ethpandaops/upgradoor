@@ -19,7 +19,7 @@ const PUBLIC_COLUMNS = [
   'CL digest',
   'State',
 ];
-const PRIVATE_COLUMNS = ['Reason', 'Attesting', 'CPU', 'Memory', 'Kernel', 'Uptime', 'Updates', 'Seen'];
+const PRIVATE_COLUMNS = ['Reason', 'Attesting', 'CPU', 'Memory', 'Disk', 'Kernel', 'Uptime', 'Updates', 'Seen'];
 
 function columnNames(table: HTMLElement): string[] {
   return within(table)
@@ -165,6 +165,41 @@ describe('HostsTab, logged in', () => {
 
     await user.click(cpu);
     expect(screen.getByRole('searchbox', { name: 'Filter hosts' })).toHaveValue('');
+  });
+
+  it('shows the fullest filesystem, the others in a tooltip, and sums up the disks of the fleet', async () => {
+    const user = userEvent.setup();
+    const h = await createHarness({ mode: 'auth', loggedIn: true });
+    const older = h.controller.data.hosts.get('prysm-geth-1');
+    if (older?.resources) delete older.resources.disks;
+    renderWithApp(<HostsTab />, h);
+    const table = await screen.findByRole('table', { name: 'Hosts' });
+    await within(table).findByRole('columnheader', { name: /Disk/ });
+
+    const tiles = await screen.findByRole('group', { name: 'Fleet resources' });
+    const disk = within(tiles).getByRole('button', { name: /^Disk/ });
+    expect(disk).toHaveTextContent(/worst\s*\S+\s*\/\s*98%/);
+    expect(disk).toHaveTextContent(/1 ≥90%/);
+
+    // An agent that reports no disks yet.
+    expect(within(rowOf(table, 'prysm-geth-1')).queryByRole('meter', { name: /^Disk of / })).toBeNull();
+
+    // A host with a data volume: its fullest filesystem, and the others behind "+3".
+    const meters = within(table).getAllByRole('meter', { name: /^Disk of / });
+    const more = meters.map(m => m.parentElement?.parentElement).find(cell => cell?.textContent.includes('+3'));
+    expect(more?.getAttribute('title')).toMatch(/^\/ {2}\d+%\n\/boot {2}23%\n\/boot\/efi {2}2%\n\/data {2}\d+%$/);
+
+    await user.click(within(within(table).getByRole('columnheader', { name: /Disk/ })).getByRole('button'));
+    await user.click(within(within(table).getByRole('columnheader', { name: /Disk/ })).getByRole('button'));
+    const first = within(table).getAllByRole('row')[1];
+    expect(within(first as HTMLElement).getByRole('meter', { name: /^Disk of / })).toHaveAttribute(
+      'aria-valuenow',
+      '98'
+    );
+
+    const filter = screen.getByRole('searchbox', { name: 'Filter hosts' });
+    await user.type(filter, 'disk>=90');
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
   });
 
   it('shows a login without details no resource use', async () => {
@@ -489,6 +524,7 @@ describe('HostsTab, host groups', () => {
     'Checks',
     'CPU',
     'Memory',
+    'Disk',
     'Kernel',
     'Uptime',
     'Updates',

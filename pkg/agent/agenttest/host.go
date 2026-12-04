@@ -64,6 +64,10 @@ type Host struct {
 
 	failures  map[string]error
 	resources host.Resources
+	// resourcesSet: SetResources was called; samples counts the readings
+	// made before.
+	resourcesSet bool
+	samples      int
 	// action is what RunAction returns; nil runs it with exit code 0.
 	action *protocol.ActionResult
 	// scripts override action and the effect per argv (SetAction).
@@ -729,12 +733,29 @@ func (h *Host) Probe(context.Context) protocol.NodeHealth {
 	return protocol.NodeHealth{}
 }
 
-// Resources implements host.Host: what SetResources set.
+// Resources implements host.Host: what SetResources set; until then a
+// reading that jitters and creeps with every call, as a real host's does.
 func (h *Host) Resources(context.Context, []protocol.Container) host.Resources {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return h.resources
+	if h.resourcesSet {
+		return h.resources
+	}
+
+	h.samples++
+	n := uint64(h.samples)
+	busy := 20 + float64(n%4)
+	used := 600<<30 + n<<20
+
+	return host.Resources{Host: protocol.Resources{
+		CPU:    protocol.CPUStats{Cores: 16, Load1: busy / 10, Load5: busy / 10, Load15: busy / 10, Busy: &busy},
+		Memory: protocol.MemoryStats{Total: 64 << 30, Available: 40<<30 + n%2<<28},
+		Disks: []protocol.DiskStats{
+			{Mount: "/", Total: 2 << 40, Used: used, Available: 2<<40 - used - 100<<30},
+			{Mount: "/boot", Total: 1 << 30, Used: 200 << 20, Available: 760 << 20},
+		},
+	}}
 }
 
 // SetResources sets what Resources returns.
@@ -742,7 +763,7 @@ func (h *Host) SetResources(r *host.Resources) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.resources = *r
+	h.resources, h.resourcesSet = *r, true
 }
 
 // Close implements host.Host.

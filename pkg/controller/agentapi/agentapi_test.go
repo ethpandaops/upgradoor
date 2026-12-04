@@ -20,6 +20,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/controllertest"
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/scheduler"
+	"github.com/ethpandaops/upgradoor/pkg/controller/store"
 	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
@@ -981,6 +982,38 @@ func TestSyncCleansBusyAndChecks(t *testing.T) {
 	assert.Equal(t, "extra-14", status.Checks[protocol.MaxChecks-1].Name)
 }
 
+// Disks are kept with an absolute mount point and a size, the first of each
+// mount point, sorted and bounded, with clipped mount points and used and
+// available within the size.
+func TestSyncCleansDisks(t *testing.T) {
+	h := newHarness(t, nil)
+	agent := validatorAgent(t)
+	long := "/" + strings.Repeat("x", protocol.MaxDiskMount)
+
+	req := controllertest.SyncRequest()
+	req.Resources.Disks = []protocol.DiskStats{
+		{Mount: "/data", Total: 100, Used: 150, Available: 50},
+		{Mount: "/", Total: 100, Used: 40, Available: 70},
+		{Mount: "/", Total: 5},
+		{Mount: "relative", Total: 100},
+		{Mount: "/nothing"},
+		{Mount: long, Total: 100},
+	}
+
+	for i := range protocol.MaxDisks {
+		req.Resources.Disks = append(req.Resources.Disks, protocol.DiskStats{Mount: fmt.Sprintf("/y%02d", i), Total: 1})
+	}
+
+	require.Equal(t, http.StatusOK, h.agentPost(agent, protocol.PathSync, req, controllertest.CallOpts{}).Code)
+
+	disks := h.store.Host("lighthouse-geth-1").Status.Resources.Disks
+	require.Len(t, disks, protocol.MaxDisks)
+	assert.Equal(t, protocol.DiskStats{Mount: "/", Total: 100, Used: 40, Available: 60}, disks[0])
+	assert.Equal(t, protocol.DiskStats{Mount: "/data", Total: 100, Used: 100}, disks[1])
+	assert.Equal(t, long[:protocol.MaxDiskMount], disks[2].Mount)
+	assert.Equal(t, "/y00", disks[3].Mount)
+}
+
 // The holds a host reports are what it holds: the controller keeps them as
 // reported, one per valid holder in order, and adds none of its own.
 func TestSyncKeepsTheHoldsTheHostReports(t *testing.T) {
@@ -1766,4 +1799,38 @@ func TestCleanSSH(t *testing.T) {
 	}
 
 	assert.Len(t, cleanSSH(many).Closed, protocol.MaxSSHClosed)
+}
+
+// A sync that only confirms the row notifies the views when the host's
+// usage moved a step (views.UsageKey), and never nudges the scheduler.
+func TestRecordedNotifiesUsageSteps(t *testing.T) {
+	h := newHarness(t, nil)
+	now := controllertest.Epoch
+
+	synced := func(busy float64, rootUsed uint64) {
+		t.Helper()
+
+		req := controllertest.SyncRequest()
+		req.Resources = protocol.Resources{
+			CPU:   protocol.CPUStats{Busy: &busy},
+			Disks: []protocol.DiskStats{{Mount: "/", Total: 1000, Used: rootUsed, Available: 1000 - rootUsed}},
+		}
+		host := &fleet.Host{Name: "a", LastSeen: now, Status: req}
+
+		h.srv.pacer.ask("a", now, false, pace{idle: time.Minute, busy: time.Minute})
+		h.srv.recorded("a", &store.SyncResult{Host: host, PreviousSeen: now}, now)
+	}
+
+	synced(20, 401)
+	notified := h.notified.Load()
+
+	synced(24, 405)
+	assert.Equal(t, notified, h.notified.Load(), "within the steps")
+
+	synced(25, 405)
+	assert.Equal(t, notified+1, h.notified.Load(), "the next CPU step")
+
+	synced(25, 412)
+	assert.Equal(t, notified+2, h.notified.Load(), "the disk a percent fuller")
+	assert.Zero(t, h.sched.NudgeCount())
 }
