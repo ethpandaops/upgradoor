@@ -130,6 +130,25 @@ func TestLeaseResult(t *testing.T) {
 	assert.Equal(t, want, records(t, cfg.File))
 }
 
+func TestHookResult(t *testing.T) {
+	cfg := AuditConfig{File: filepath.Join(t.TempDir(), "audit.log"), MaxSizeBytes: 1 << 20, MaxFiles: 1}
+	a := NewAudit(quiet(), &cfg, func() time.Time { return fileTime })
+
+	a.HookResult("l1", "drain", &protocol.ActionResult{ExitCode: 3}, "drain hook exited with code 3")
+	a.HookResult("l1", "restore", &protocol.ActionResult{}, "")
+
+	assert.Equal(t, []Record{
+		{
+			Time: fileTime, Action: "hook.drain", Source: SourceAgent, Lease: "l1", After: "exit code 3",
+			Result: Failed, Error: "drain hook exited with code 3",
+		},
+		{
+			Time: fileTime, Action: "hook.restore", Source: SourceAgent, Lease: "l1", After: "exit code 0",
+			Result: string(protocol.StepDone),
+		},
+	}, records(t, cfg.File))
+}
+
 func TestAuditNeverStopsTheAgent(t *testing.T) {
 	blocked := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(blocked, nil, 0o600))

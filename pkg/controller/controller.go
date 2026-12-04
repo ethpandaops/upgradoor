@@ -1,5 +1,5 @@
-// Package controller wires the per-devnet controller: store, beacon watcher,
-// scheduler, registry lookups, API and the embedded web UI.
+// Package controller wires the controller of one fleet: store, beacon
+// watcher, scheduler, registry lookups, API and the embedded web UI.
 package controller
 
 import (
@@ -88,10 +88,15 @@ func New(log logrus.FieldLogger, cfg *Config) (Service, error) {
 		pruned{what: "audit", keep: cfg.Store.AuditRetention.Std(), delete: c.store.DeleteAuditBefore},
 		pruned{what: "ssh-logins", keep: cfg.Store.SSHLoginRetention.Std(), delete: c.store.DeleteSSHLoginsBefore},
 	)
-	c.beacon = beacon.New(log, beacon.Options{
-		Endpoints: cfg.Network.BeaconEndpoints,
-		Store:     c.store,
-	})
+
+	c.beacon = beacon.Disabled()
+	if cfg.Network.Enabled() {
+		c.beacon = beacon.New(log, beacon.Options{
+			Endpoints: cfg.Network.BeaconEndpoints,
+			Store:     c.store,
+		})
+	}
+
 	c.validators = validators.New(log, validators.Options{
 		URL:       cfg.Network.ValidatorRangesURL,
 		Store:     c.store,
@@ -123,6 +128,7 @@ func New(log logrus.FieldLogger, cfg *Config) (Service, error) {
 		Attested:     c.beacon.AttestedSlots,
 		Defaults:     defaults,
 		DeployWindow: cfg.DeployWindow.Std(),
+		NetworkBinds: cfg.Network.Binds,
 		NewID:        newID,
 		Lookups:      c.lookups,
 		// The API is built after the scheduler, which is not running yet.
@@ -152,9 +158,9 @@ func New(log logrus.FieldLogger, cfg *Config) (Service, error) {
 	})
 
 	c.api, err = api.New(log, api.Options{
-		Network:                cfg.Network.Name,
+		Network:                cfg.FleetName(),
 		Version:                cfg.Version,
-		Verifier:               identity.NewVerifier(signer, cfg.Network.Name),
+		Verifier:               identity.NewVerifier(signer, cfg.FleetName()),
 		AnswerSigner:           answers,
 		PublicURLs:             cfg.Server.PublicURLs,
 		AllowInsecureAgentHTTP: cfg.Agents.AllowInsecureHTTP,
@@ -224,7 +230,7 @@ func (c *controller) startDeployWindow(ctx context.Context) error {
 }
 
 // loadAnswerSigner reads the controller seed and derives the controller key
-// of this network from it; nil without a seed (agents.allowUnsignedAnswers,
+// of this fleet from it; nil without a seed (agents.allowUnsignedAnswers,
 // checked by Validate).
 func loadAnswerSigner(cfg *Config) (*identity.AnswerSigner, error) {
 	if cfg.Agents.ControllerSeedFile == "" {
@@ -242,7 +248,7 @@ func loadAnswerSigner(cfg *Config) (*identity.AnswerSigner, error) {
 		return nil, fmt.Errorf("controller: derive the controller key: %w", err)
 	}
 
-	signer, err := identity.NewAnswerSigner(key, cfg.Network.Name)
+	signer, err := identity.NewAnswerSigner(key, cfg.FleetName())
 	if err != nil {
 		return nil, fmt.Errorf("controller: controller key: %w", err)
 	}
@@ -321,9 +327,9 @@ func (c *controller) Start(ctx context.Context) error {
 	}()
 
 	c.log.WithFields(logrus.Fields{
-		"listen":  listener.Addr().String(),
-		"network": c.cfg.Network.Name,
-		"auth":    c.cfg.Auth.ProviderURL != "",
+		"listen": listener.Addr().String(),
+		"fleet":  c.cfg.FleetName(),
+		"auth":   c.cfg.Auth.ProviderURL != "",
 	}).Info("controller started")
 
 	return nil

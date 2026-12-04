@@ -59,6 +59,12 @@ type World struct {
 	// measures from the last sync alone.
 	Since    time.Time
 	Settings fleet.Settings
+	// HostGroupSettings are the stored settings layers of the named host
+	// groups.
+	HostGroupSettings map[string]fleet.HostGroupSettings
+	// NetworkBinds reports whether a host group is bound to the network;
+	// nil binds every host group.
+	NetworkBinds func(hostGroup string) bool
 	// DeployWindow is the stored initial deployment window; the zero value
 	// is none.
 	DeployWindow fleet.DeployWindowState
@@ -142,9 +148,23 @@ func Reconcile(w *World) *Outcome {
 	return p.outcome(p.grant())
 }
 
+// hostGroup is one host group with what the pass derives about it. The
+// default host group is named "".
+type hostGroup struct {
+	name string
+	// set are the effective settings: World.Settings with the group's layer.
+	set fleet.Settings
+	// network: the group is bound to the network.
+	network bool
+	// hosts are the group's hosts, by name.
+	hosts []*hostView
+}
+
 // hostView is one host with what the pass derives about it.
 type hostView struct {
 	h *fleet.Host
+	// g is the host's host group.
+	g *hostGroup
 	// weight is the host's validators that are active on chain: those of its
 	// counted range with an attestation duty in the newest stored liveness
 	// epoch, the whole range while there is no row. Validators without a
@@ -250,6 +270,10 @@ type pass struct {
 
 	hosts map[string]*hostView
 	names []string
+	// hostGroups are the host groups of the hosts, hostGroupNames their
+	// names, sorted.
+	hostGroups     map[string]*hostGroup
+	hostGroupNames []string
 
 	// rollouts are working copies of the open rollouts, oldest first, plus
 	// the ones created in this pass.
@@ -318,6 +342,7 @@ func newPass(w *World) *pass {
 		set:            &w.Settings,
 		hosts:          make(map[string]*hostView, len(w.Hosts)),
 		names:          make([]string, 0, len(w.Hosts)),
+		hostGroups:     make(map[string]*hostGroup, 1),
 		rollouts:       make([]*fleet.Rollout, 0, len(w.Rollouts)+2),
 		rolloutByID:    make(map[string]*fleet.Rollout, len(w.Rollouts)+2),
 		origRollouts:   make(map[string]*fleet.Rollout, len(w.Rollouts)),
@@ -362,6 +387,14 @@ func newPass(w *World) *pass {
 
 	slices.Sort(p.names)
 
+	for _, name := range p.names {
+		hv := p.hosts[name]
+		hv.g = p.hostGroup(hv.h.Group)
+		hv.g.hosts = append(hv.g.hosts, hv)
+	}
+
+	slices.Sort(p.hostGroupNames)
+
 	for _, hv := range p.hosts {
 		hv.root, hv.unready = p.readiness(hv)
 	}
@@ -404,6 +437,29 @@ func newPass(w *World) *pass {
 	p.initTagMoves()
 
 	return p
+}
+
+// hostGroup returns the host group of the name, created on first use.
+func (p *pass) hostGroup(name string) *hostGroup {
+	if hg := p.hostGroups[name]; hg != nil {
+		return hg
+	}
+
+	hg := &hostGroup{name: name, set: p.w.Settings, network: true}
+
+	if name != "" {
+		layer := p.w.HostGroupSettings[name]
+		hg.set = p.w.Settings.For(&layer)
+	}
+
+	if p.w.NetworkBinds != nil {
+		hg.network = p.w.NetworkBinds(name)
+	}
+
+	p.hostGroups[name] = hg
+	p.hostGroupNames = append(p.hostGroupNames, name)
+
+	return hg
 }
 
 // addDirective takes a directive into the pass.

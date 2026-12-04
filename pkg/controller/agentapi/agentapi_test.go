@@ -894,6 +894,93 @@ func TestSyncAuditsIdentity(t *testing.T) {
 	assert.Equal(t, []string{"ethereum_node", "mev_relay"}, h.store.Host("lighthouse-geth-1").Roles)
 }
 
+// A host's group is its certificate's: stored, named in the registration
+// and audited when a new certificate moves the host.
+func TestSyncAuditsHostGroup(t *testing.T) {
+	h := newHarness(t, nil)
+	req := controllertest.SyncRequest()
+	sync := func(group string) {
+		t.Helper()
+
+		agent := controllertest.NewAgent(t, identity.CertificateSpec{Hostname: "runner-1", Group: group})
+		require.Equal(t, http.StatusOK, h.agentPost(agent, protocol.PathSync, req, controllertest.CallOpts{}).Code)
+	}
+
+	sync("runners")
+
+	audit := h.store.AuditEntries()
+	require.Len(t, audit, 1)
+	assert.Equal(t, "host.registered", audit[0].Action)
+	assert.Equal(t, "runners", audit[0].Detail["group"])
+	assert.Equal(t, "runners", h.store.Host("runner-1").Group)
+
+	// A new certificate of the same group changes only the certificate.
+	sync("runners")
+	require.Len(t, h.store.AuditEntries(), 2)
+
+	sync("")
+
+	audit = h.store.AuditEntries()
+	require.Len(t, audit, 4)
+	assert.Equal(t, "host.certificate-changed", audit[2].Action)
+
+	moved := audit[3]
+	assert.Equal(t, "host.group-changed", moved.Action)
+	assert.Equal(t, "agent:runner-1", moved.Actor)
+	assert.Equal(t, "runner-1", moved.Target)
+	assert.Equal(t, map[string]any{"group": "runners"}, moved.Detail["before"])
+	assert.Equal(t, map[string]any{"group": ""}, moved.Detail["after"])
+	assert.Empty(t, h.store.Host("runner-1").Group)
+}
+
+// Busy states keep the reported order, health checks are sorted; both drop
+// invalid and repeated names, are bounded and have their texts clipped.
+func TestSyncCleansBusyAndChecks(t *testing.T) {
+	h := newHarness(t, nil)
+	agent := validatorAgent(t)
+	long := strings.Repeat("x", protocol.MaxCheckText+10)
+
+	req := controllertest.SyncRequest()
+	req.Busy = []protocol.BusyState{
+		{Name: "snapshot", Busy: true, Reason: long, Scope: protocol.BusyScopeGroup},
+		{Name: "job", Scope: protocol.BusyScopeHost, Error: long},
+		{Name: "job", Busy: true, Scope: protocol.BusyScopeHost},
+		{Name: "Bad Name", Scope: protocol.BusyScopeHost},
+		{Name: "noscope", Scope: "fleet"},
+	}
+	req.Checks = []protocol.CheckResult{
+		{Name: "zeta", Healthy: true},
+		{Name: "alpha", Error: long},
+		{Name: "alpha", Healthy: true},
+		{Name: "Bad Name", Healthy: true},
+	}
+
+	for i := range protocol.MaxBusyChecks {
+		req.Busy = append(req.Busy, protocol.BusyState{Name: fmt.Sprintf("extra-%d", i), Scope: protocol.BusyScopeHost})
+	}
+
+	for i := range protocol.MaxChecks {
+		req.Checks = append(req.Checks, protocol.CheckResult{Name: fmt.Sprintf("extra-%02d", i), Healthy: true})
+	}
+
+	require.Equal(t, http.StatusOK, h.agentPost(agent, protocol.PathSync, req, controllertest.CallOpts{}).Code)
+
+	status := h.store.Host("lighthouse-geth-1").Status
+	clipped := long[:protocol.MaxCheckText]
+
+	require.Len(t, status.Busy, protocol.MaxBusyChecks)
+	assert.Equal(t, protocol.BusyState{
+		Name: "snapshot", Busy: true, Reason: clipped, Scope: protocol.BusyScopeGroup,
+	}, status.Busy[0])
+	assert.Equal(t, protocol.BusyState{Name: "job", Scope: protocol.BusyScopeHost, Error: clipped}, status.Busy[1])
+	assert.Equal(t, "extra-0", status.Busy[2].Name)
+
+	require.Len(t, status.Checks, protocol.MaxChecks)
+	assert.Equal(t, protocol.CheckResult{Name: "alpha", Error: clipped}, status.Checks[0])
+	assert.Equal(t, "extra-00", status.Checks[1].Name)
+	assert.Equal(t, "extra-14", status.Checks[protocol.MaxChecks-1].Name)
+}
+
 // The holds a host reports are what it holds: the controller keeps them as
 // reported, one per valid holder in order, and adds none of its own.
 func TestSyncKeepsTheHoldsTheHostReports(t *testing.T) {

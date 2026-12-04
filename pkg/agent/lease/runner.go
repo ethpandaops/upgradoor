@@ -51,9 +51,11 @@ type Pulls interface {
 	NotePull(ref string, err error)
 }
 
-// Audit records how requested needs ended; local.Audit satisfies it.
+// Audit records how requested needs and hook runs ended; local.Audit
+// satisfies it.
 type Audit interface {
 	LeaseResult(lease string, need *protocol.Need, step *protocol.Step)
+	HookResult(lease, hook string, res *protocol.ActionResult, failure string)
 }
 
 // Deps are what the runner is handed; every field but ActionRan is required.
@@ -414,11 +416,12 @@ func (o *operation) execute(ctx context.Context) error {
 		return err
 	}
 
-	if o.deferred {
+	work := context.WithoutCancel(ctx)
+
+	if o.deferred || !o.handOver(work) {
 		return o.bringBack(ctx)
 	}
 
-	work := context.WithoutCancel(ctx)
 	reboot := len(o.lp.Reboot) > 0
 
 	if reboot {
@@ -618,6 +621,12 @@ func (o *operation) markDisrupted(ctx context.Context, ids []string) bool {
 		return true
 	}
 
+	return o.persistFirst(ctx, ids, func(rec *Record) { rec.Operation.Disrupted = true })
+}
+
+// persistFirst reports whether a disruptive call may be made: only with fn's
+// change on disk. When the write fails the steps ids fail untouched.
+func (o *operation) persistFirst(ctx context.Context, ids []string, fn func(rec *Record)) bool {
 	var err error
 
 	for attempt := range persistAttempts {
@@ -627,7 +636,7 @@ func (o *operation) markDisrupted(ctx context.Context, ids []string) bool {
 
 		err = o.r.st.update(func(c *content) {
 			if c.Current != nil {
-				c.Current.Operation.Disrupted = true
+				fn(c.Current)
 				c.Current.Operation.UpdatedAt = o.now()
 			}
 		})

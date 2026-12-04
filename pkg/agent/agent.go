@@ -48,9 +48,10 @@ type agent struct {
 	cfg     *Config
 	now     func() time.Time
 	version string
-	// hostName and network are the certificate's.
-	hostName string
-	network  string
+	// hostName, network and hostGroup are the certificate's.
+	hostName  string
+	network   string
+	hostGroup string
 
 	host    host.Host
 	link    link.Client
@@ -154,7 +155,7 @@ func New(log logrus.FieldLogger, cfg *Config, creds *identity.Credentials, deps 
 
 	a := &agent{
 		log: log, cfg: cfg, now: now, version: version,
-		hostName: claims.Subject, network: claims.Network,
+		hostName: claims.Subject, network: claims.Network, hostGroup: claims.Group,
 		host: deps.Host, link: client,
 		// Without the roll verb nothing is pulled.
 		tracker:          registry.NewTracker(log, deps.Host, cfg.Policy.Allows(protocol.VerbRoll), now),

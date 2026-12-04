@@ -228,6 +228,7 @@ func newSim(seed uint64) (*sim, error) {
 		PolicyPackages:          policy(),
 		PolicyReboot:            policy(),
 		LookupInterval:          fleet.Duration(5 * time.Minute),
+		Canary:                  true,
 	}
 
 	// From the seed, not from the random stream, so that the other seeds keep

@@ -48,6 +48,7 @@ type fakeStore struct {
 	directives map[string]*fleet.Directive
 	dirSeq     []string
 	settings   *fleet.Settings
+	hostGroups map[string]fleet.HostGroupSettings
 	window     fleet.DeployWindowState
 	audit      []fleet.AuditEntry
 
@@ -591,6 +592,45 @@ func (s *fakeStore) SaveSettings(_ context.Context, _, settings fleet.Settings) 
 	return nil
 }
 
+func (s *fakeStore) LoadHostGroupSettings(context.Context) (map[string]fleet.HostGroupSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make(map[string]fleet.HostGroupSettings, len(s.hostGroups))
+	for name, gs := range s.hostGroups {
+		out[name] = gs.Clone()
+	}
+
+	return out, nil
+}
+
+func (s *fakeStore) SaveHostGroupSettings(_ context.Context, hostGroup string, gs *fleet.HostGroupSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.writable(); err != nil {
+		return err
+	}
+
+	if hostGroup == "" {
+		return errors.New("the default host group has no settings")
+	}
+
+	if gs.Empty() {
+		delete(s.hostGroups, hostGroup)
+
+		return nil
+	}
+
+	if s.hostGroups == nil {
+		s.hostGroups = make(map[string]fleet.HostGroupSettings, 1)
+	}
+
+	s.hostGroups[hostGroup] = gs.Clone()
+
+	return nil
+}
+
 func (s *fakeStore) AppendAudit(_ context.Context, entries ...fleet.AuditEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -770,6 +810,8 @@ func (s *fakeStore) clone() *fakeStore {
 		set := *s.settings
 		c.settings = &set
 	}
+
+	c.hostGroups = maps.Clone(s.hostGroups)
 
 	c.audit = slices.Clone(s.audit)
 

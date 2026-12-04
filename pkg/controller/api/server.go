@@ -99,8 +99,8 @@ type Registry interface {
 
 // Options configures the API server.
 type Options struct {
-	// Network is the devnet name; certificates for another network are
-	// refused by Verifier.
+	// Network is the fleet name; certificates for another fleet are refused
+	// by Verifier.
 	Network string
 	// Version is the controller build version.
 	Version string

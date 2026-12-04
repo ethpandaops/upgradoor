@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethpandaops/upgradoor/pkg/agent/agenttest"
+	"github.com/ethpandaops/upgradoor/pkg/agent/host"
 	"github.com/ethpandaops/upgradoor/pkg/agent/lease"
 	"github.com/ethpandaops/upgradoor/pkg/agent/link"
 	"github.com/ethpandaops/upgradoor/pkg/agent/local"
@@ -402,4 +404,67 @@ func TestRestartInTheMiddleOfAnOperation(t *testing.T) {
 	require.Equal(t, protocol.PhaseDone, op.Phase, op.Error)
 	assert.Equal(t, protocol.StepDone, agenttest.StepOf(t, &op, needs[0].ID).Status)
 	assert.Equal(t, 1, strings.Count(strings.Join(e.host.Calls(), "\n"), "recreate geth"))
+}
+
+// Without Docker the agent sees an empty container list on every cycle
+// without a warning, serves a packages lease, and its status carries the
+// certificate's host group.
+func TestDockerDisabled(t *testing.T) {
+	t.Parallel()
+
+	sc := agenttest.BaseScenario()
+	sc.Containers = nil
+	sc.Packages.Upgradable = agenttest.DockerUpgrade()
+
+	e := newEnv(t, sc)
+	logs := logtest.NewLocal(e.log)
+
+	key, err := identity.GenerateHostKey()
+	require.NoError(t, err)
+	cert, err := identity.IssueCertificate([]byte(agenttest.Seed), identity.PublicKey(key), identity.CertificateSpec{
+		Network: agenttest.Network, Hostname: agenttest.HostName, Group: "runners",
+	})
+	require.NoError(t, err)
+	e.creds, err = identity.NewCredentials(key, cert)
+	require.NoError(t, err)
+
+	disabled := false
+	e.cfg = &Config{
+		Controller: e.cfg.Controller, StateDir: e.cfg.StateDir, Verify: e.cfg.Verify,
+		Local: local.Config{ManagedFile: e.cfg.Local.ManagedFile, Socket: e.cfg.Local.Socket},
+		Policy: plan.Policy{
+			Verbs: []protocol.Verb{protocol.VerbPackages, protocol.VerbReboot}, Packages: e.cfg.Policy.Packages,
+		},
+	}
+	e.cfg.Host.Docker.Enabled = &disabled
+	e.cfg.ApplyDefaults()
+	e.host.SetBusy(protocol.BusyState{Name: "job", Scope: protocol.BusyScopeHost})
+	e.start()
+
+	needs := awaitNeeds(t, e, agenttest.PackagesNeed().ID)
+	e.ctrl.Grant(e.lease("lease-1", needs...))
+
+	op := e.ctrl.AwaitFinished("lease-1")
+	require.Equal(t, protocol.PhaseDone, op.Phase, op.Error)
+
+	req := e.ctrl.AwaitSyncs(e.ctrl.SyncCount() + 3)
+	assert.Empty(t, req.Containers)
+	assert.False(t, req.Hold.Active())
+
+	st := awaitLocal(t, local.NewClient(e.cfg.Local.Socket.Path), "the status",
+		func(st *local.Status) bool { return !st.At.IsZero() })
+	assert.Equal(t, "runners", st.Group)
+	assert.Equal(t, []protocol.BusyState{{Name: "job", Scope: protocol.BusyScopeHost}}, st.Busy)
+	assert.Empty(t, st.Containers)
+	assert.False(t, st.Hold.Active())
+
+	for _, entry := range logs.AllEntries() {
+		assert.Greater(t, entry.Level, logrus.WarnLevel, entry.Message)
+	}
+
+	a, ok := e.newAgent().(*agent)
+	require.True(t, ok)
+	_, err = localAPI{a}.Deploy(t.Context(), "local:root", &local.DeployRequest{Container: "geth"})
+	require.ErrorIs(t, err, host.ErrDockerDisabled)
+	require.ErrorIs(t, err, plan.ErrRefused)
 }

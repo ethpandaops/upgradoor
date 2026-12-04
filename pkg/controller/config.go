@@ -99,6 +99,37 @@ func (n *NetworkConfig) Binds(hostGroup string) bool {
 	return n.Enabled() && (len(n.HostGroups) == 0 || slices.Contains(n.HostGroups, hostGroup))
 }
 
+// validate checks the network block.
+func (n *NetworkConfig) validate(bad func(key, format string, args ...any)) {
+	if n.Name != "" {
+		if err := identity.ValidateName(n.Name); err != nil {
+			bad("network.name", "%v", err)
+		}
+	}
+
+	if !n.Enabled() {
+		if n.ValidatorRangesURL != "" {
+			bad("network.validatorRangesUrl", "needs network.beaconEndpoints")
+		}
+
+		if len(n.HostGroups) > 0 {
+			bad("network.hostGroups", "needs network.beaconEndpoints")
+		}
+	}
+
+	for i, u := range n.BeaconEndpoints {
+		if parsed, err := url.Parse(u); err != nil || parsed.Host == "" {
+			bad(fmt.Sprintf("network.beaconEndpoints[%d]", i), "%q is not a URL", u)
+		}
+	}
+
+	for i, group := range n.HostGroups {
+		if err := identity.ValidateName(group); err != nil {
+			bad(fmt.Sprintf("network.hostGroups[%d]", i), "%v", err)
+		}
+	}
+}
+
 // ModulesConfig switches optional features.
 type ModulesConfig struct {
 	// Teams enables the client team features.
@@ -445,33 +476,7 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if c.Network.Name != "" {
-		if err := identity.ValidateName(c.Network.Name); err != nil {
-			bad("network.name", "%v", err)
-		}
-	}
-
-	if !c.Network.Enabled() {
-		if c.Network.ValidatorRangesURL != "" {
-			bad("network.validatorRangesUrl", "needs network.beaconEndpoints")
-		}
-
-		if len(c.Network.HostGroups) > 0 {
-			bad("network.hostGroups", "needs network.beaconEndpoints")
-		}
-	}
-
-	for i, u := range c.Network.BeaconEndpoints {
-		if parsed, err := url.Parse(u); err != nil || parsed.Host == "" {
-			bad(fmt.Sprintf("network.beaconEndpoints[%d]", i), "%q is not a URL", u)
-		}
-	}
-
-	for i, group := range c.Network.HostGroups {
-		if err := identity.ValidateName(group); err != nil {
-			bad(fmt.Sprintf("network.hostGroups[%d]", i), "%v", err)
-		}
-	}
+	c.Network.validate(bad)
 
 	if c.Agents.SignerPublicKey == "" {
 		bad("agents.signerPublicKey", "is required (keygen signer-pubkey)")

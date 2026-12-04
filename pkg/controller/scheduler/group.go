@@ -282,11 +282,11 @@ func (p *pass) addNeeds(r *fleet.Rollout, host string, needs []protocol.Need) {
 	byHost[host] = append(byHost[host], needs...)
 }
 
-// groupContainer reports whether the host runs a managed container of the
-// rollout's unit on one of its tags, at the tag's target digest (onTarget)
-// or at another.
+// groupContainer reports whether a host of the rollout's host group runs a
+// managed container of the rollout's unit on one of its tags, at the tag's
+// target digest (onTarget) or at another.
 func groupContainer(r *fleet.Rollout, hv *hostView, onTarget bool) bool {
-	if hv.h.Status == nil {
+	if hv.h.Status == nil || hv.g.name != r.HostGroup {
 		return false
 	}
 

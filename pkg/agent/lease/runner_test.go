@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -82,7 +83,8 @@ func (f *testFiles) set(fn func(o *plan.Overrides)) {
 	fn(&f.files)
 }
 
-// testAudit records the lease results as "need status".
+// testAudit records the lease results as "need status" and the hook runs as
+// "hook.<name> <exit code> <failure>".
 type testAudit struct {
 	mu      sync.Mutex
 	results []string
@@ -93,6 +95,13 @@ func (a *testAudit) LeaseResult(_ string, need *protocol.Need, step *protocol.St
 	defer a.mu.Unlock()
 
 	a.results = append(a.results, need.ID+" "+string(step.Status))
+}
+
+func (a *testAudit) HookResult(_, hook string, res *protocol.ActionResult, failure string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.results = append(a.results, fmt.Sprintf("hook.%s %d %s", hook, res.ExitCode, failure))
 }
 
 func (a *testAudit) got() []string {

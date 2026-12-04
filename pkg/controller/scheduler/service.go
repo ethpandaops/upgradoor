@@ -42,6 +42,8 @@ type Store interface {
 	Commit(ctx context.Context, changes *store.Changes) error
 	LoadSettings(ctx context.Context, defaults fleet.Settings) (fleet.Settings, error)
 	SaveSettings(ctx context.Context, defaults, settings fleet.Settings) error
+	LoadHostGroupSettings(ctx context.Context) (map[string]fleet.HostGroupSettings, error)
+	SaveHostGroupSettings(ctx context.Context, hostGroup string, gs *fleet.HostGroupSettings) error
 	DeployWindow(ctx context.Context) (fleet.DeployWindowState, error)
 	ArmDeployWindow(ctx context.Context, at time.Time, entry *fleet.AuditEntry) (bool, error)
 	AppendAudit(ctx context.Context, entries ...fleet.AuditEntry) error
@@ -74,6 +76,9 @@ type Options struct {
 	Attested func() map[string][]uint64
 	// Defaults are the settings before the stored overrides.
 	Defaults fleet.Settings
+	// NetworkBinds reports whether a host group is bound to the network; nil
+	// binds every host group.
+	NetworkBinds func(hostGroup string) bool
 	// DeployWindow is the length of the initial deployment window; 0 is no
 	// window.
 	DeployWindow time.Duration
@@ -320,13 +325,20 @@ func (s *service) loadWorld(ctx context.Context) (*World, error) {
 		return nil, fmt.Errorf("scheduler: load settings: %w", err)
 	}
 
+	hostGroupSettings, err := st.LoadHostGroupSettings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: load host group settings: %w", err)
+	}
+
 	w := &World{
-		Now:      s.opts.Now(),
-		Since:    s.since,
-		Settings: settings,
-		Health:   s.opts.Health(),
-		NewID:    s.opts.NewID,
-		TagMoves: s.moves,
+		Now:               s.opts.Now(),
+		Since:             s.since,
+		Settings:          settings,
+		HostGroupSettings: hostGroupSettings,
+		NetworkBinds:      s.opts.NetworkBinds,
+		Health:            s.opts.Health(),
+		NewID:             s.opts.NewID,
+		TagMoves:          s.moves,
 	}
 
 	if s.opts.Lookups != nil {

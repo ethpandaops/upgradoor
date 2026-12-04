@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethpandaops/upgradoor/pkg/agent/host"
 	"github.com/ethpandaops/upgradoor/pkg/agent/local"
 	"github.com/ethpandaops/upgradoor/pkg/agent/plan"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
@@ -222,11 +223,15 @@ func (l localAPI) InitOverrides(user string) (string, error) {
 // container's entry and, with Reset, clears its override; the overrides
 // file's default lines follow. A container the agent rolls and that runs
 // something else than its target is reported now, in the staggered rollout
-// of its team and kind.
+// of its team and kind. Without Docker it refuses with host.ErrDockerDisabled.
 func (l localAPI) Deploy(
 	ctx context.Context, user string, req *local.DeployRequest,
 ) (*local.DeployResult, error) {
 	a := l.a
+
+	if a.cfg.Host.Docker.Disabled() {
+		return nil, fmt.Errorf("%w: %w", plan.ErrRefused, host.ErrDockerDisabled)
+	}
 
 	before := a.deployed(req.Container)
 

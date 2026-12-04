@@ -61,6 +61,7 @@ const (
 	// Audit detail keys.
 	detailCertHash   = "certHash"
 	detailRemoteAddr = "remoteAddr"
+	detailGroup      = "group"
 )
 
 // agentError is an error answer of the agent API.
@@ -573,6 +574,8 @@ func (s *Handler) sync(r *http.Request, call *agentRequest) (any, error) {
 	req.Roles = cleanRoles(req.Roles)
 	req.Actions = cleanActions(req.Actions)
 	req.Hold.Holds = cleanHolds(req.Hold.Holds)
+	req.Busy = cleanBusy(req.Busy)
+	req.Checks = cleanChecks(req.Checks)
 
 	now := s.now().UTC()
 	remote := s.remoteAddr(r)
@@ -888,6 +891,49 @@ func cleanActions(in []protocol.ActionInfo) []protocol.ActionInfo {
 	return out[:min(len(out), protocol.MaxActions)]
 }
 
+// cleanBusy keeps the busy states a host reports with a valid name and
+// scope, the first of each name, in the reported order and at most
+// protocol.MaxBusyChecks, with clipped texts.
+func cleanBusy(in []protocol.BusyState) []protocol.BusyState {
+	out := make([]protocol.BusyState, 0, min(len(in), protocol.MaxBusyChecks))
+	seen := make(map[string]struct{}, len(in))
+
+	for _, b := range in {
+		if _, dup := seen[b.Name]; dup || !protocol.ValidActionName(b.Name) || !b.Scope.Valid() {
+			continue
+		}
+
+		seen[b.Name] = struct{}{}
+		b.Reason = clipText(b.Reason, protocol.MaxCheckText)
+		b.Error = clipText(b.Error, protocol.MaxCheckText)
+		out = append(out, b)
+	}
+
+	return out[:min(len(out), protocol.MaxBusyChecks)]
+}
+
+// cleanChecks keeps the health checks a host reports with a valid name, the
+// first of each name, sorted and at most protocol.MaxChecks, with clipped
+// texts.
+func cleanChecks(in []protocol.CheckResult) []protocol.CheckResult {
+	out := make([]protocol.CheckResult, 0, min(len(in), protocol.MaxChecks))
+	seen := make(map[string]struct{}, len(in))
+
+	for _, c := range in {
+		if _, dup := seen[c.Name]; dup || !protocol.ValidActionName(c.Name) {
+			continue
+		}
+
+		seen[c.Name] = struct{}{}
+		c.Error = clipText(c.Error, protocol.MaxCheckText)
+		out = append(out, c)
+	}
+
+	slices.SortFunc(out, func(a, b protocol.CheckResult) int { return strings.Compare(a.Name, b.Name) })
+
+	return out[:min(len(out), protocol.MaxChecks)]
+}
+
 // identityAudit builds the audit entries for a new host and for a changed
 // certificate.
 func (s *Handler) identityAudit(
@@ -897,7 +943,7 @@ func (s *Handler) identityAudit(
 		return nil
 	}
 
-	entries := make([]fleet.AuditEntry, 0, 2)
+	entries := make([]fleet.AuditEntry, 0, 3)
 	actor := agentActorPrefix + cert.Subject
 
 	if result.Created {
@@ -905,6 +951,7 @@ func (s *Handler) identityAudit(
 			detailCertHash:   cert.Hash,
 			"roles":          result.Host.Roles,
 			"validators":     result.Host.Weight(),
+			detailGroup:      cert.Group,
 			detailRemoteAddr: remote,
 		}
 
@@ -926,6 +973,20 @@ func (s *Handler) identityAudit(
 			Detail: map[string]any{
 				"before":         map[string]any{detailCertHash: result.PreviousCertHash},
 				"after":          map[string]any{detailCertHash: cert.Hash},
+				detailRemoteAddr: remote,
+			},
+		})
+	}
+
+	if result.GroupChanged {
+		entries = append(entries, fleet.AuditEntry{
+			Time:   s.now().UTC(),
+			Actor:  actor,
+			Action: "host.group-changed",
+			Target: cert.Subject,
+			Detail: map[string]any{
+				"before":         map[string]any{detailGroup: result.PreviousGroup},
+				"after":          map[string]any{detailGroup: cert.Group},
 				detailRemoteAddr: remote,
 			},
 		})

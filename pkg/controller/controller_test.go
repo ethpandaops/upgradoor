@@ -1,15 +1,82 @@
 package controller
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethpandaops/upgradoor/pkg/controller/controllertest"
 	"github.com/ethpandaops/upgradoor/pkg/identity"
+	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
+
+// A controller without a network block starts, serves the views that read
+// the network health and records hosts with their group.
+func TestControllerWithoutNetwork(t *testing.T) {
+	signer, err := identity.DeriveSignerKey([]byte(controllertest.Seed))
+	require.NoError(t, err)
+
+	cfg := DefaultConfig()
+	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.Server.PublicURLs = []string{controllertest.BaseURL}
+	cfg.Fleet.Name = controllertest.Network
+	cfg.Agents.SignerPublicKey = identity.EncodePublicKey(identity.PublicKey(signer))
+	cfg.Agents.AllowUnsignedAnswers = true
+	cfg.Auth.AllowOpenAPI = true
+	cfg.Store.DataDir = t.TempDir()
+
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	svc, err := New(log, &cfg)
+	require.NoError(t, err)
+	require.NoError(t, svc.Start(context.Background()))
+
+	t.Cleanup(func() { assert.NoError(t, svc.Stop()) })
+
+	c, ok := svc.(*controller)
+	require.True(t, ok)
+
+	serve := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c.server.Handler.ServeHTTP(rec, req)
+
+		return rec
+	}
+
+	for _, path := range []string{
+		"/healthz", "/api/v1/public/network", "/api/v1/public/slots", "/api/v1/public/maintenance",
+		"/api/v1/settings/sources", "/api/v1/slots",
+	} {
+		rec := serve(httptest.NewRequest(http.MethodGet, path, http.NoBody))
+		assert.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body.String())
+	}
+
+	rec := serve(httptest.NewRequest(http.MethodGet, "/api/v1/config", http.NoBody))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"network":"`+controllertest.Network+`"`)
+
+	agent := controllertest.NewAgent(t, identity.CertificateSpec{Hostname: "runner-1", Group: "runners"})
+	body, err := json.Marshal(controllertest.SyncRequest())
+	require.NoError(t, err)
+
+	rec = serve(agent.Request(t, time.Now(), protocol.PathSync, body, controllertest.CallOpts{}))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	host, err := c.store.GetHost(context.Background(), "runner-1")
+	require.NoError(t, err)
+	assert.Equal(t, "runners", host.Group)
+}
 
 func TestLoadAnswerSigner(t *testing.T) {
 	const (

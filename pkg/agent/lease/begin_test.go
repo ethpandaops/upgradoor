@@ -119,6 +119,61 @@ func TestHeldHostDeclinesTheLease(t *testing.T) {
 	}
 }
 
+// A busy host-scope check declines the lease; a group-scope one is the controller's.
+func TestBusyHostDeclinesTheLease(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		busy   protocol.BusyState
+		reason string
+	}{
+		{
+			name:   "busy",
+			busy:   protocol.BusyState{Name: "snapshot", Busy: true, Reason: "snapshot due", Scope: protocol.BusyScopeHost},
+			reason: "host is busy: snapshot: snapshot due",
+		},
+		{
+			name: "check could not run",
+			busy: protocol.BusyState{
+				Name: "snapshot", Busy: true, Error: "timed out after 10s", Scope: protocol.BusyScopeHost,
+			},
+			reason: "host is busy: snapshot: timed out after 10s",
+		},
+		{
+			name: "busy for the group only",
+			busy: protocol.BusyState{Name: "snapshot", Busy: true, Reason: "snapshot due", Scope: protocol.BusyScopeGroup},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t, agenttest.BaseScenario())
+			e.pull(agenttest.GethImage, agenttest.GethV2)
+			e.host.SetBusy(tt.busy)
+			e.start(t.Context())
+
+			need := gethNeed(agenttest.GethV2)
+			e.grant("lease-busy", need)
+
+			op := e.awaitFinished("lease-busy")
+			require.Equal(t, protocol.PhaseDone, op.Phase, op.Error)
+
+			if tt.reason == "" {
+				assert.Equal(t, protocol.StepDone, stepOf(t, op, need.ID).Status)
+
+				return
+			}
+
+			assert.Equal(t, protocol.StepRefused, stepOf(t, op, need.ID).Status)
+			assert.Equal(t, tt.reason, stepOf(t, op, need.ID).Error)
+			assert.Equal(t, []string{"busy now snapshot"}, e.disruptive())
+		})
+	}
+}
+
 // The start excludes a withdrawal or cancel that arrives during planning.
 func TestStartExcludesWithdrawalAndCancel(t *testing.T) {
 	t.Parallel()

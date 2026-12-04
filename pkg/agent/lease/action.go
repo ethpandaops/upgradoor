@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sirupsen/logrus"
 
@@ -61,13 +62,9 @@ func (o *operation) runAction(ctx context.Context, run plan.ActionRun) {
 		o.r.deps.ActionRan(run.Name, sys.InventoryHash)
 	}
 
-	status, reason := protocol.StepDone, ""
-
-	switch {
-	case res.TimedOut:
-		status, reason = protocol.StepFailed, fmt.Sprintf("action %s timed out after %s", run.Name, a.Timeout)
-	case res.ExitCode != 0:
-		status, reason = protocol.StepFailed, fmt.Sprintf("action %s exited with code %d", run.Name, res.ExitCode)
+	status, reason := protocol.StepDone, runFailure("action "+run.Name, &res, a.Timeout)
+	if reason != "" {
+		status = protocol.StepFailed
 	}
 
 	log = log.WithFields(logrus.Fields{"exitCode": res.ExitCode, "timedOut": res.TimedOut})
@@ -79,6 +76,18 @@ func (o *operation) runAction(ctx context.Context, run plan.ActionRun) {
 	}
 
 	o.setActionStep(run.ID, status, reason, &res)
+}
+
+// runFailure says why a run of an action or hook failed, "" when it did not.
+func runFailure(what string, res *protocol.ActionResult, timeout time.Duration) string {
+	switch {
+	case res.TimedOut:
+		return fmt.Sprintf("%s timed out after %s", what, timeout)
+	case res.ExitCode != 0:
+		return fmt.Sprintf("%s exited with code %d", what, res.ExitCode)
+	default:
+		return ""
+	}
 }
 
 // setActionStep records the outcome of an action step with its result.

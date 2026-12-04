@@ -37,8 +37,13 @@ func newStatusCmd() *cobra.Command {
 }
 
 func printStatus(w io.Writer, st *local.Status) {
+	network := st.Network
+	if st.Group != "" {
+		network += ", group " + st.Group
+	}
+
 	fmt.Fprintf(w, "host %s (%s), agent %s, looked at %s\n",
-		st.Host, st.Network, st.Version, st.At.Local().Format(time.TimeOnly))
+		st.Host, network, st.Version, st.At.Local().Format(time.TimeOnly))
 
 	if st.SyncError != "" {
 		fmt.Fprintf(w, "! %s\n", st.SyncError)
@@ -53,12 +58,30 @@ func printStatus(w io.Writer, st *local.Status) {
 			h.At.Local().Format(time.DateTime), orDash(h.Reason))
 	}
 
+	for _, b := range st.Busy {
+		switch {
+		case b.Error != "":
+			fmt.Fprintf(w, "busy: %s: %s\n", b.Name, b.Error)
+		case b.Busy:
+			fmt.Fprintf(w, "busy: %s: %s\n", b.Name, orDash(b.Reason))
+		}
+	}
+
 	if len(st.Needs) == 0 {
 		fmt.Fprintln(w, "needs: none")
 	}
 
 	for i := range st.Needs {
 		fmt.Fprintf(w, "need: %s\n", describeNeed(&st.Needs[i]))
+	}
+
+	for _, c := range st.Checks {
+		detail := "ok"
+		if !c.Healthy {
+			detail = orDash(c.Error)
+		}
+
+		fmt.Fprintf(w, "check: %s: %s\n", c.Name, detail)
 	}
 
 	switch {

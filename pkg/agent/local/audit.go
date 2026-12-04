@@ -39,7 +39,8 @@ type Record struct {
 	// Action: override.set, override.clear, override.expire, override.edit,
 	// override.apply, override.restore, spec.apply, roll.request,
 	// roll.result, reboot.request, reboot.result, action.request,
-	// action.result, hold.set, hold.release, overrides.init, deploy.
+	// action.result, hook.drain, hook.restore, hold.set, hold.release,
+	// overrides.init, deploy.
 	Action string `json:"action"`
 	// Source is SourceController, SourceLocal or SourceAgent.
 	Source    string   `json:"source"`
@@ -72,6 +73,9 @@ type Audit interface {
 	// under a lease; other needs the controller rolls out by itself are not
 	// recorded.
 	LeaseResult(lease string, need *protocol.Need, step *protocol.Step)
+	// HookResult records how a run of the drain or restore hook ended;
+	// failure is why it failed, "" when it did not.
+	HookResult(lease, hook string, res *protocol.ActionResult, failure string)
 }
 
 // Defaults and modes of the audit log.
@@ -234,6 +238,19 @@ func (a *audit) LeaseResult(lease string, need *protocol.Need, step *protocol.St
 	default:
 		// What the controller rolls out by itself is nobody's request.
 		return
+	}
+
+	a.Record(&rec)
+}
+
+// HookResult implements Audit.
+func (a *audit) HookResult(lease, hook string, res *protocol.ActionResult, failure string) {
+	rec := Record{
+		Action: "hook." + hook, Source: SourceAgent, Lease: lease,
+		After: fmt.Sprintf("exit code %d", res.ExitCode), Result: string(protocol.StepDone), Error: failure,
+	}
+	if failure != "" {
+		rec.Result = Failed
 	}
 
 	a.Record(&rec)
