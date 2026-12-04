@@ -26,8 +26,13 @@ var ErrImageMoved = docker.ErrImageMoved
 // a while.
 var ErrPullStalled = docker.ErrPullStalled
 
+// ErrDockerDisabled is returned by every container call but Containers when
+// docker.enabled is false.
+var ErrDockerDisabled = docker.ErrDisabled
+
 // Host is the machine; the contracts are on docker.Runtime, system.System
-// and probe.Prober.
+// and probe.Prober. Without Docker (docker.enabled false) it lists no
+// containers and refuses every container call with docker.ErrDisabled.
 type Host interface {
 	// Containers lists all containers.
 	Containers(ctx context.Context) ([]protocol.Container, error)
@@ -65,6 +70,14 @@ type Host interface {
 
 	// Probe checks the local EL and CL.
 	Probe(ctx context.Context) protocol.NodeHealth
+	// Busy runs the busy checks, in configuration order; an answer up to
+	// 10s old is served again.
+	Busy(ctx context.Context) []protocol.BusyState
+	// BusyNow runs the busy checks without the cache.
+	BusyNow(ctx context.Context) []protocol.BusyState
+	// Checks runs the health checks, sorted by name; an answer up to 10s old
+	// is served again.
+	Checks(ctx context.Context) []protocol.CheckResult
 	// Resources reads the resource use of the host and of the running
 	// managed containers of containers.
 	Resources(ctx context.Context, containers []protocol.Container) Resources
@@ -92,23 +105,33 @@ func New(log logrus.FieldLogger, cfg *Config, blocked []string, login Login) (Ho
 		return nil, errors.New("host: logger is required")
 	}
 
-	runtime, err := docker.New(log, cfg.Docker.Host, cfg.Docker.Labels, login)
-	if err != nil {
-		return nil, err
+	runtime := docker.Disabled()
+
+	if !cfg.Docker.Disabled() {
+		var err error
+
+		if runtime, err = docker.New(log, cfg.Docker.Host, cfg.Docker.Labels, login); err != nil {
+			return nil, err
+		}
 	}
+
+	prober := probe.New(log, cfg.Probes)
 
 	return &machine{
 		Runtime: runtime,
 		system:  system.New(log, blocked, cfg.Commands),
-		Prober:  probe.New(log, cfg.Probes),
+		Prober:  prober,
+		checker: newChecker(cfg, prober.CheckURL),
 		sampler: resources.New(log),
 	}, nil
 }
 
-// machine joins Docker, the operating system and the probes into one Host.
+// machine joins Docker, the operating system, the probes and the checks into
+// one Host.
 type machine struct {
 	docker.Runtime
 	probe.Prober
+	*checker
 
 	// system is a named field: its Status is Host's System.
 	system  system.System

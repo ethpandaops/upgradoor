@@ -65,7 +65,11 @@ type Host struct {
 	failures  map[string]error
 	resources host.Resources
 	// action is what RunAction returns; nil runs it with exit code 0.
-	action   *protocol.ActionResult
+	action *protocol.ActionResult
+	// scripts override action and the effect per argv (SetAction).
+	scripts  map[string]actionScript
+	busy     []protocol.BusyState
+	checks   []protocol.CheckResult
 	resolves int
 	// remote, when set, is asked for a tag's digest by every pull.
 	remote func(ctx context.Context, ref string) (string, error)
@@ -555,29 +559,122 @@ func (h *Host) UpgradePackages(ctx context.Context, names []string) error {
 	return nil
 }
 
-// RunAction implements host.Host (op "action", call "action <argv>"). A run
-// that exits 0 installs the security updates outside the blocked set, as
-// unattended-upgrades would.
+// ActionEffect is what a run of RunAction that exits 0 does to the
+// upgradable packages.
+type ActionEffect int
+
+const (
+	// EffectSecurity installs the security updates outside the blocked set,
+	// as unattended-upgrades would; the default.
+	EffectSecurity ActionEffect = iota
+	// EffectUpdates installs every update outside the blocked set.
+	EffectUpdates
+	// EffectNone changes nothing, as a hook.
+	EffectNone
+)
+
+// actionScript is what SetAction set for one argv.
+type actionScript struct {
+	res    *protocol.ActionResult
+	effect ActionEffect
+}
+
+// RunAction implements host.Host (op "action", call "action <argv>"). It
+// returns what SetAction set for argv, else what SetActionResult set; a run
+// that exits 0 then has its ActionEffect.
 func (h *Host) RunAction(ctx context.Context, argv []string, _ time.Duration) protocol.ActionResult {
-	if err := h.begin(ctx, "action", "action "+strings.Join(argv, " ")); err != nil {
+	key := strings.Join(argv, " ")
+
+	if err := h.begin(ctx, "action", "action "+key); err != nil {
 		return protocol.ActionResult{ExitCode: -1, Output: err.Error()}
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	res := protocol.ActionResult{}
-	if h.action != nil {
-		res = *h.action
+	script, ok := h.scripts[key]
+	if !ok {
+		script.res = h.action
 	}
 
-	if res.ExitCode == 0 {
+	res := protocol.ActionResult{}
+	if script.res != nil {
+		res = *script.res
+	}
+
+	if res.ExitCode == 0 && script.effect != EffectNone {
 		h.upgradable = slices.DeleteFunc(h.upgradable, func(u protocol.Upgradable) bool {
-			return u.Security && !u.Blocked
+			return !u.Blocked && (u.Security || script.effect == EffectUpdates)
 		})
 	}
 
 	return res
+}
+
+// SetAction sets what RunAction returns for argv (nil is success) and what
+// a run that exits 0 does.
+func (h *Host) SetAction(argv []string, res *protocol.ActionResult, effect ActionEffect) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.scripts == nil {
+		h.scripts = make(map[string]actionScript, 2)
+	}
+
+	h.scripts[strings.Join(argv, " ")] = actionScript{res: res, effect: effect}
+}
+
+// Busy implements host.Host (call "busy <name>" per entry): what SetBusy set.
+func (h *Host) Busy(ctx context.Context) []protocol.BusyState {
+	return h.busyStates(ctx, "busy ")
+}
+
+// BusyNow implements host.Host (call "busy now <name>" per entry): what
+// SetBusy set.
+func (h *Host) BusyNow(ctx context.Context) []protocol.BusyState {
+	return h.busyStates(ctx, "busy now ")
+}
+
+func (h *Host) busyStates(ctx context.Context, call string) []protocol.BusyState {
+	h.mu.Lock()
+	out := slices.Clone(h.busy)
+	h.mu.Unlock()
+
+	for _, st := range out {
+		_ = h.begin(ctx, "busy", call+st.Name)
+	}
+
+	return out
+}
+
+// SetBusy sets what Busy and BusyNow return.
+func (h *Host) SetBusy(states ...protocol.BusyState) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.busy = slices.Clone(states)
+}
+
+// Checks implements host.Host (call "check <name>" per entry): what
+// SetChecks set.
+func (h *Host) Checks(ctx context.Context) []protocol.CheckResult {
+	h.mu.Lock()
+	out := slices.Clone(h.checks)
+	h.mu.Unlock()
+
+	for _, res := range out {
+		_ = h.begin(ctx, "check", "check "+res.Name)
+	}
+
+	return out
+}
+
+// SetChecks sets what Checks returns.
+func (h *Host) SetChecks(results ...protocol.CheckResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.checks = slices.Clone(results)
 }
 
 // Rescan implements host.Host (op "rescan", call "rescan").

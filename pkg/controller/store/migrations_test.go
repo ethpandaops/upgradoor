@@ -519,6 +519,47 @@ func TestMigrateClientPoliciesNone(t *testing.T) {
 	assert.Nil(t, settings.PolicyClients)
 }
 
+// Step 8 puts the hosts and rollouts into the default host group.
+func TestMigrateHostGroups(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	steps, err := loadMigrations()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(steps), 8)
+
+	path := filepath.Join(t.TempDir(), "upgradoor.db")
+	s, ok := New(quietLog(), path).(*sqliteStore)
+	require.True(t, ok)
+
+	db := fileDB(t, path)
+	require.NoError(t, s.migrate(ctx, db, steps[:7]))
+
+	_, err = db.Exec(`
+		INSERT INTO hosts (name, cert_hash, first_seen, last_seen) VALUES ('a', 'h', 1, 1);
+		INSERT INTO rollouts (id, kind, key, state, created_at, updated_at, data)
+			VALUES ('r', 'packages', 'packages:x', 'completed', 1, 2, '{"id":"r"}');`)
+	require.NoError(t, err)
+
+	require.NoError(t, s.migrate(ctx, db, steps[:8]))
+	require.NoError(t, s.Start(ctx))
+	t.Cleanup(func() { _ = s.Stop() })
+
+	host, err := s.GetHost(ctx, "a")
+	require.NoError(t, err)
+	assert.Empty(t, host.Group)
+
+	var grp string
+
+	require.NoError(t, db.QueryRow(`SELECT grp FROM rollouts WHERE id = 'r'`).Scan(&grp))
+	assert.Empty(t, grp)
+
+	groups, err := s.LoadHostGroupSettings(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, groups)
+}
+
 // Step 6 adds the SSH login tables, and the audit entries of SSH logins
 // leave the index of people's entries for one of their own.
 func TestMigrateSSHLogins(t *testing.T) {

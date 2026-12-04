@@ -1,6 +1,6 @@
 // Package probe checks the local execution client (JSON-RPC), consensus
 // client (beacon API) and the HTTP endpoints of other kinds on the
-// configured URLs. It changes nothing, follows no redirect, never fails (an
+// configured URLs, and the URLs of the health checks. It changes nothing, follows no redirect, never fails (an
 // unreachable client is a result) and imports no other package of the agent.
 // Every answer is bounded in size (maxProbeAnswer) and time (probeTimeout).
 package probe
@@ -53,9 +53,18 @@ func (c Config) Validate() error {
 			continue
 		}
 
-		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("probes.%s: %q is not an http or https URL", kind, raw)
+		if err := ValidateURL(raw); err != nil {
+			return fmt.Errorf("probes.%s: %w", kind, err)
 		}
+	}
+
+	return nil
+}
+
+// ValidateURL checks that raw is an http or https URL with a host.
+func ValidateURL(raw string) error {
+	if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%q is not an http or https URL", raw)
 	}
 
 	return nil
@@ -66,6 +75,8 @@ type Prober interface {
 	// Probe checks every kind with a configured URL; a probe without a URL
 	// is left out.
 	Probe(ctx context.Context) protocol.NodeHealth
+	// CheckURL GETs target within timeout; nil means a 2xx answer.
+	CheckURL(ctx context.Context, target string, timeout time.Duration) error
 }
 
 // New returns the prober of the URLs cfg configures; an empty URL disables
@@ -149,17 +160,9 @@ func (p *prober) Probe(ctx context.Context) protocol.NodeHealth {
 
 // probeKind GETs the URL of one kind: a 2xx answer is healthy.
 func (p *prober) probeKind(ctx context.Context, kind protocol.ContainerKind, target string) protocol.KindHealth {
-	ctx, cancel := context.WithTimeout(ctx, p.timeout)
-	defer cancel()
-
 	h := protocol.KindHealth{Kind: kind}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
-	if err == nil {
-		_, err = p.do(req)
-	}
-
-	if err != nil {
+	if err := p.CheckURL(ctx, target, p.timeout); err != nil {
 		h.Error = err.Error()
 		p.log.WithError(err).WithField("kind", kind).Debug("probe failed")
 
@@ -169,6 +172,21 @@ func (p *prober) probeKind(ctx context.Context, kind protocol.ContainerKind, tar
 	h.Healthy = true
 
 	return h
+}
+
+// CheckURL implements Prober.
+func (p *prober) CheckURL(ctx context.Context, target string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+	if err != nil {
+		return err
+	}
+
+	_, err = p.do(req)
+
+	return err
 }
 
 // probeEL calls eth_syncing, net_peerCount and eth_blockNumber. The client

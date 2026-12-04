@@ -100,6 +100,12 @@ type Store interface {
 	// SaveSettings stores the fields of settings that differ from defaults
 	// and removes overrides for fields that equal them.
 	SaveSettings(ctx context.Context, defaults, settings fleet.Settings) error
+	// LoadHostGroupSettings returns the settings of every host group that
+	// sets any, by name.
+	LoadHostGroupSettings(ctx context.Context) (map[string]fleet.HostGroupSettings, error)
+	// SaveHostGroupSettings replaces the settings of a named host group; an
+	// empty gs removes them.
+	SaveHostGroupSettings(ctx context.Context, hostGroup string, gs *fleet.HostGroupSettings) error
 
 	// DeployWindow returns the initial deployment window; the zero value
 	// when the store holds none.
@@ -165,6 +171,11 @@ type SyncResult struct {
 	PreviousSeen time.Time
 	// PreviousCertHash is set when the certificate hash changed.
 	PreviousCertHash string
+	// PreviousGroup is the host group of the previous certificate, set with
+	// PreviousCertHash; GroupChanged is true when it differs from the
+	// presented certificate's.
+	PreviousGroup string
+	GroupChanged  bool
 }
 
 // PackageMatch is one package name with the versions installed across the

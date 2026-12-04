@@ -34,8 +34,8 @@ var mayImport = map[string][]string{
 	pkgPlan:   {pkgProtocol, pkgImageref},
 	pkgLogins: {pkgProtocol},
 	// Only host imports its sub-packages; they import no package of
-	// pkg/agent.
-	pkgHost:      {pkgDocker, pkgSystem, pkgProbe, pkgResources, pkgProtocol},
+	// pkg/agent. host may use the pure plan package.
+	pkgHost:      {pkgDocker, pkgSystem, pkgProbe, pkgResources, pkgPlan, pkgProtocol},
 	pkgDocker:    {pkgProtocol, pkgImageref},
 	pkgSystem:    {pkgProtocol},
 	pkgProbe:     {pkgProtocol},

@@ -25,6 +25,8 @@ type Policy struct {
 	Fallback Fallback `yaml:"fallback"`
 	// Actions are the commands the controller may have run, by name.
 	Actions map[string]Action `yaml:"actions"`
+	// Hooks drain and restore the host around a lease's disruptive steps.
+	Hooks Hooks `yaml:"hooks"`
 }
 
 // DefaultPolicy is the policy of unlabelled containers.
@@ -73,18 +75,19 @@ func (p *Policy) ReportedVerbs() []protocol.Verb {
 	return out
 }
 
-// ApplyDefaults fills unset fields: the default policy and the fallback's
-// times.
+// ApplyDefaults fills unset fields: the default policy, the hooks' timeouts
+// and the fallback's times.
 func (p *Policy) ApplyDefaults() {
 	if p.DefaultPolicy == "" {
 		p.DefaultPolicy = DefaultIgnore
 	}
 
+	p.Hooks.applyDefaults()
 	p.Fallback.applyDefaults()
 }
 
-// Validate checks verbs, the default policy, the kind policies, the actions
-// and the fallback. packages.blocked is checked by host.
+// Validate checks verbs, the default policy, the kind policies, the actions,
+// the hooks and the fallback. packages.blocked is checked by host.
 func (p *Policy) Validate() error {
 	for _, v := range p.Verbs {
 		if v != protocol.VerbRoll && v != protocol.VerbPackages && v != protocol.VerbReboot {
@@ -104,6 +107,10 @@ func (p *Policy) Validate() error {
 	}
 
 	if err := validateActions(p.Actions); err != nil {
+		return err
+	}
+
+	if err := p.Hooks.validate(); err != nil {
 		return err
 	}
 

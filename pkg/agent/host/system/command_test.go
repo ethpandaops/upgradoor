@@ -26,11 +26,18 @@ func TestCommandAllowed(t *testing.T) {
 		{"dpkg", []string{"--print-architecture"}, true},
 		{"apt-get", []string{"update"}, true},
 		{"systemctl", []string{"reboot"}, true},
+		{"systemctl", []string{"is-active", "actions.runner.ethpandaops.sync-test-ci-1.service"}, true},
+		{"systemctl", []string{"is-active", "getty@tty1.service"}, true},
 
 		{"systemctl", nil, false},
 		{"systemctl", []string{"poweroff"}, false},
 		{"systemctl", []string{"reboot", "--force"}, false},
 		{"systemctl", []string{"stop", "docker"}, false},
+		{"systemctl", []string{"is-active"}, false},
+		{"systemctl", []string{"is-active", "--user"}, false},
+		{"systemctl", []string{"is-active", "actions.runner.*"}, false},
+		{"systemctl", []string{"is-active", "a.service", "b.service"}, false},
+		{"systemctl", []string{"is-active", "a b"}, false},
 		{"sh", []string{"-c", "id"}, false},
 		{"bash", nil, false},
 		{"/usr/bin/apt-get", []string{"update"}, false},
@@ -218,4 +225,62 @@ func TestRunAction(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A check keeps the exit code and the first line of the standard output.
+func TestRunCheck(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+
+	type result struct {
+		code     int
+		line     string
+		timedOut bool
+		err      bool
+	}
+
+	tests := []struct {
+		name    string
+		argv    []string
+		timeout time.Duration
+		want    result
+	}{
+		{"idle", []string{sh, "-c", "echo err >&2"}, time.Minute, result{}},
+		{"busy", []string{sh, "-c", "echo err >&2; printf ' job 42 \\nmore'; exit 1"}, time.Minute,
+			result{code: 1, line: "job 42"}},
+		{"head only", []string{sh, "-c", "head -c 100000 /dev/zero | tr '\\0' x; exit 2"}, time.Minute,
+			result{code: 2, line: strings.Repeat("x", protocol.MaxCheckText)}},
+		{"timeout", []string{sh, "-c", "echo started; exec sleep 30"}, 200 * time.Millisecond,
+			result{code: -1, line: "started", timedOut: true}},
+		{"relative program", []string{"sh", "-c", "true"}, time.Minute, result{code: -1, err: true}},
+		{"missing program", []string{"/nonexistent/check"}, time.Minute, result{code: -1, err: true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, line, timedOut, err := RunCheck(t.Context(), tt.argv, tt.timeout)
+			assert.Equal(t, tt.want, result{code: code, line: line, timedOut: timedOut, err: err != nil})
+		})
+	}
+}
+
+// Skipped where systemd does not run.
+func TestUnitActive(t *testing.T) {
+	if _, err := lookupCommand(cmdSystemctl); err != nil {
+		t.Skip("systemctl not found")
+	}
+
+	if _, err := os.Stat("/run/systemd/system"); err != nil {
+		t.Skip("systemd is not running")
+	}
+
+	active, state, err := UnitActive(t.Context(), "upgradoor-no-such-unit.service")
+	require.NoError(t, err)
+	assert.False(t, active)
+	assert.Equal(t, "inactive", state)
+
+	_, _, err = UnitActive(t.Context(), "-h")
+	require.ErrorIs(t, err, errCommandNotAllowed)
 }

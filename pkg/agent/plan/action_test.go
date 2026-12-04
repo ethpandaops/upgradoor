@@ -87,6 +87,50 @@ func TestActionDue(t *testing.T) {
 	assert.False(t, ActionDue(a, &System{InventoryHash: "h1"}, ""), "nothing to install")
 	assert.False(t, ActionDue(a, nil, ""), "system state unknown")
 	assert.False(t, ActionDue(&Action{}, open, ""), "an action without a condition")
+
+	updates := &Action{When: protocol.ConditionUpdates}
+	pending := &System{Pending: protocol.Pending{Upgradable: 3, Blocked: 2}, InventoryHash: "h1"}
+
+	assert.True(t, ActionDue(updates, pending, ""))
+	assert.True(t, ActionDue(updates, pending, "h0"), "the inventory changed since the last run")
+	assert.False(t, ActionDue(updates, pending, "h1"), "a run that left updates behind is not repeated")
+	assert.False(t, ActionDue(updates, &System{
+		Pending: protocol.Pending{Upgradable: 2, Blocked: 2}, InventoryHash: "h1",
+	}, ""), "only blocked packages")
+	assert.False(t, ActionDue(a, pending, ""), "no security update")
+}
+
+func TestHooksConfig(t *testing.T) {
+	p, err := loadPolicy(t, `hooks:
+  drain: {command: [/usr/bin/sudo, -n, /usr/local/lib/upgradoor/runner-drain]}
+  restore: {command: [/usr/local/lib/upgradoor/runner-restore], timeout: 1h}
+`)
+	require.NoError(t, err)
+	assert.Equal(t, Hooks{
+		Drain: &Hook{
+			Command: []string{"/usr/bin/sudo", "-n", "/usr/local/lib/upgradoor/runner-drain"}, Timeout: 5 * time.Minute,
+		},
+		Restore: &Hook{Command: []string{"/usr/local/lib/upgradoor/runner-restore"}, Timeout: time.Hour},
+	}, p.Hooks)
+
+	p, err = loadPolicy(t, "hooks:\n  restore: {command: [/bin/true]}\n")
+	require.NoError(t, err, "a restore without a drain")
+	assert.Nil(t, p.Hooks.Drain)
+
+	for name, tt := range map[string]struct {
+		yaml string
+		want string
+	}{
+		"no command":         {"hooks:\n  drain: {timeout: 1m}\n", "hooks: drain: command: empty"},
+		"a relative program": {"hooks:\n  restore: {command: [true]}\n", `hooks: restore: command: "true" is not`},
+		"a timeout too long": {"hooks:\n  drain: {command: [/bin/true], timeout: 25h}\n", "hooks: drain: timeout: 25h0m0s"},
+		"an unknown hook":    {"hooks:\n  verify: {command: [/bin/true]}\n", "field verify not found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadPolicy(t, tt.yaml)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
 }
 
 func actionPolicy() *Policy {
