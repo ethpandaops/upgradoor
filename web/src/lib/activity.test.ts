@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Gate, HostSummary, QueueEntry, Rollout, RolloutHost } from '../api/types';
+import type { Gate, HostGroupRow, HostSummary, QueueEntry, Rollout, RolloutHost } from '../api/types';
 import { attentionItems } from './activity';
 
 function entry(
@@ -18,6 +18,49 @@ const rollout = (id: string, over: Partial<Rollout> = {}) =>
 const gate = (ok: boolean, reasons: string[] = []) => ({ ok, reasons }) as Gate;
 
 describe('attentionItems', () => {
+  it('raises no gate item without a network', () => {
+    const items = attentionItems({
+      gate: undefined,
+      paused: false,
+      queue: [entry('g', 1, 'gate', ['r1'], 'r1')],
+      rollouts: [rollout('r1', { policy: 'auto', hosts: [{ host: 'g' } as RolloutHost] })],
+      hosts: [],
+    });
+
+    expect(items).toEqual([]);
+  });
+
+  it('tells an unknown busy state per host group, and the busy hosts and closed windows', () => {
+    const opens = '2026-12-05T02:00:00Z';
+    const items = attentionItems({
+      gate: gate(true),
+      paused: false,
+      queue: [entry('r1', 1, 'busy'), entry('r2', 2, 'busy'), entry('d1', 3, 'busy'), entry('b1', 4, 'window')],
+      rollouts: [],
+      hosts: [
+        { name: 'r1', group: 'runners' } as HostSummary,
+        { name: 'r2', group: 'runners' } as HostSummary,
+        { name: 'd1' } as HostSummary,
+        { name: 'b1', group: 'bench' } as HostSummary,
+      ],
+      hostGroups: [
+        { name: 'runners', busy: 'state unknown (r3 is stale)' } as HostGroupRow,
+        { name: 'bench', windowNext: opens } as HostGroupRow,
+      ],
+      fleet: 'devnet-1',
+    });
+
+    expect(items.map(i => [i.kind, i.title, i.hosts])).toEqual([
+      ['group-busy', 'The busy state of runners is unknown', ['r1', 'r2']],
+      ['busy', 'd1 is busy', ['d1']],
+      ['window', 'The grant window of bench is closed', ['b1']],
+    ]);
+    expect(items[0]?.detail).toBe(
+      'Busy state unknown (r3 is stale): no host of the group is disrupted until it reports again. 2 hosts wait.'
+    );
+    expect(items[2]?.detail).toContain(opens.replace('Z', '.000Z'));
+  });
+
   it('is empty when everything flows', () => {
     expect(
       attentionItems({ gate: gate(true), paused: false, queue: [entry('a', 1, 'budget')], rollouts: [], hosts: [] })

@@ -1,7 +1,7 @@
 import { list, type Lease } from '../api/types';
 import { cx } from './primitives';
 
-const STEPS = ['Pull', 'Drain', 'Apply', 'Reboot', 'Start', 'Verify', 'Ready check'] as const;
+const STEPS = ['Pull', 'Drain', 'Apply', 'Reboot', 'Start', 'Verify', 'Restore', 'Ready check'] as const;
 type StepName = (typeof STEPS)[number];
 
 /** leaseStep says which step a lease is in, or -1 before the agent picked it up. */
@@ -11,7 +11,11 @@ function leaseStep(lease: Lease): { steps: StepName[]; current: number; failed: 
   const pulls =
     lease.operation?.phase === 'pulling' ||
     list(lease.needs).some(n => n.kind !== 'packages' && n.kind !== 'reboot' && n.kind !== 'action');
-  const steps = STEPS.filter(s => (s !== 'Reboot' || reboots) && (s !== 'Pull' || pulls));
+  // A lease that ran a drain hook runs the restore hook after verifying.
+  const restores = lease.operation?.hooks !== undefined || lease.operation?.phase === 'restoring';
+  const steps = STEPS.filter(
+    s => (s !== 'Reboot' || reboots) && (s !== 'Pull' || pulls) && (s !== 'Restore' || restores)
+  );
   const at = (name: StepName) => steps.indexOf(name);
   const failed = lease.state === 'failed' || lease.operation?.phase === 'failed';
 
@@ -28,10 +32,11 @@ function leaseStep(lease: Lease): { steps: StepName[]; current: number; failed: 
     case 'rebooting':
       return { steps, current: Math.max(at('Reboot'), at('Apply')), failed };
     case 'starting':
-    case 'restoring':
       return { steps, current: at('Start'), failed };
     case 'verifying':
       return { steps, current: at('Verify'), failed };
+    case 'restoring':
+      return { steps, current: at('Restore'), failed };
     case 'done':
       return { steps, current: at('Ready check'), failed };
     case 'failed':
@@ -44,8 +49,9 @@ function leaseStep(lease: Lease): { steps: StepName[]; current: number; failed: 
 
 /**
  * LeaseProgress shows where a host is in its lease: the agent pulls the
- * images (nothing is stopped yet), drains, applies
- * (and reboots), starts and verifies; then the controller checks that the
+ * images (nothing is stopped yet), drains (the drain hook, the containers
+ * ahead of a reboot), applies (and reboots), starts, verifies and runs the
+ * restore hook after a drain hook; then the controller checks that the
  * node is back at head with peers and its validators attest again (the ready
  * check) before it releases the lease.
  */

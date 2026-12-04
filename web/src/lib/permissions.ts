@@ -41,11 +41,13 @@ export const TEAM_PREFIX = 'team_';
 
 /**
  * hasFeature reports whether the login holds a feature, as the controller decides it (authz.Implied): granted,
- * through admin (every other feature) or through its plain form (a plain feature includes its twin).
+ * through admin (every other feature) or through its plain form (a plain feature includes its twin). Without the
+ * teams module a grant of a twin counts for nothing.
  */
-export function hasFeature(login: Pick<Login, 'hasFeature'>, feature: string): boolean {
-  if (login.hasFeature(feature) || login.hasFeature(FEATURE.admin)) return true;
-  return feature.startsWith(TEAM_PREFIX) && login.hasFeature(feature.slice(TEAM_PREFIX.length));
+export function hasFeature(login: Pick<Login, 'hasFeature' | 'noTeams'>, feature: string): boolean {
+  const granted = (f: string) => !(login.noTeams === true && f.startsWith(TEAM_PREFIX)) && login.hasFeature(f);
+  if (granted(feature) || granted(FEATURE.admin)) return true;
+  return feature.startsWith(TEAM_PREFIX) && granted(feature.slice(TEAM_PREFIX.length));
 }
 
 /** TWINNED are the action features that have a team twin. */
@@ -65,6 +67,8 @@ export interface Login {
   hasFeature: (feature: string) => boolean;
   /** teams are the token's teams. */
   teams: readonly string[];
+  /** noTeams: the controller runs without the teams module; team twins and teams allow nothing. */
+  noTeams?: boolean;
 }
 
 /** OwnedContainer is the part of a container the rule reads. */
@@ -506,7 +510,7 @@ function featureVerdict(
 
   const twin = TEAM_PREFIX + need.feature;
 
-  if (!need.team) return denied(`Needs ${feature}`);
+  if (!need.team || login.noTeams === true) return denied(`Needs ${feature}`);
 
   if (!hasFeature(login, twin)) {
     return denied(`Needs ${feature} or ${login.service}:${twin} for a team that owns ${targetWords(need.team)}`);

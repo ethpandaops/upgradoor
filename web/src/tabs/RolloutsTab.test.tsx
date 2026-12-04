@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { list, type Rollout } from '../api/types';
 import { createHarness, PRIMARY, renderWithApp } from '../test/harness';
 import { timestamp } from '../lib/format';
-import { RecentRollouts, RolloutTargets, RolloutsTab, policyText } from './RolloutsTab';
+import type { ActionIntent } from '../components/ActionDialog';
+import { RecentRollouts, RolloutCard, RolloutTargets, RolloutsTab, policyText } from './RolloutsTab';
 
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
 
@@ -476,5 +477,67 @@ describe('policyText', () => {
     );
     expect(policyText(rollout({ policy: 'auto', policySource: 'deploy' }))).toBe('policy auto (Ansible deploy)');
     expect(policyText(rollout({ kind: 'reboot', policy: 'manual' }))).toBe('policy manual');
+  });
+});
+
+describe('RolloutCard, host groups', () => {
+  const waiting = rollout({
+    hostGroup: 'benchmark-ci',
+    team: 'prysm',
+    hosts: [{ host: 'bench-1', state: 'pending', stage: 1, updatedAt: '2026-11-20T10:00:00Z' }],
+  });
+  const queue = new Map([
+    [
+      'bench-1',
+      {
+        host: 'bench-1',
+        position: 1,
+        reason: 'grant window closed; opens sat 02:00 UTC',
+        wait: 'window' as const,
+        rollout: 'ro-1',
+        rollouts: ['ro-1'],
+      },
+    ],
+  ]);
+
+  it('names the group, and lets a rollout that waits for the closed window pass it', async () => {
+    const h = await createHarness({ mode: 'open' });
+    const intents: ActionIntent[] = [];
+    renderWithApp(
+      <RolloutCard rollout={waiting} queue={queue} leases={new Map()} onAction={i => intents.push(i)} />,
+      h
+    );
+    const user = userEvent.setup();
+
+    const card = screen.getByRole('article', { name: 'prysm cl' });
+    expect(card).toHaveTextContent('group benchmark-ci');
+    expect(within(card).getByText('bench-1').closest('tr')).toHaveTextContent(
+      'grant window closed; opens sat 02:00 UTC'
+    );
+    await user.click(within(card).getByRole('button', { name: 'Ignore window…' }));
+    const intent = intents[0];
+    if (intent?.kind !== 'call') throw new Error('no call intent');
+    expect(intent.notes).toEqual(['Grant window: grant window closed; opens sat 02:00 UTC']);
+    expect(intent.make(' urgent ')).toEqual({ action: 'ignore-window', body: { rollout: 'ro-1', reason: 'urgent' } });
+  });
+
+  it('badges a rollout that ignores the window, and hides the team without the teams module', async () => {
+    const h = await createHarness({ mode: 'open' });
+    renderWithApp(
+      <RolloutCard rollout={{ ...waiting, ignoreWindow: true }} queue={queue} leases={new Map()} onAction={() => {}} />,
+      h,
+      { network: true, teams: false }
+    );
+
+    const card = screen.getByRole('article', { name: 'prysm cl' });
+    expect(within(card).getByText('ignores window')).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Ignore window…' })).not.toBeInTheDocument();
+    expect(card).not.toHaveTextContent('team prysm');
+  });
+
+  it('does not name the default group while it is the only one', async () => {
+    const h = await createHarness({ mode: 'open' });
+    renderWithApp(<RolloutCard rollout={rollout({})} queue={new Map()} leases={new Map()} onAction={() => {}} />, h);
+    expect(screen.getByRole('article', { name: 'prysm cl' })).not.toHaveTextContent(/group default/);
   });
 });

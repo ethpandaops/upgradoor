@@ -306,6 +306,16 @@ describe('can, the tooltip of a login that has neither the feature nor its twin'
     expect(can(nobody, call, OWNERSHIP)).toEqual({ allowed: false, reason, by: '' });
   });
 
+  it('names no twin without the teams module, and a twin allows nothing', () => {
+    expect(can({ ...nobody, noTeams: true }, hold('hold', [MIXED]), OWNERSHIP).reason).toBe('Needs upgradoor:manage');
+    const twin = { ...login(['team_manage'], ['geth', 'lighthouse']), noTeams: true };
+    expect(can(twin, hold('hold', [MIXED]), OWNERSHIP)).toEqual({
+      allowed: false,
+      reason: 'Needs upgradoor:manage',
+      by: '',
+    });
+  });
+
   it('names the configured service', () => {
     expect(can(login([], [], 'upgradoor-dev'), hold('hold', [MIXED]), OWNERSHIP).reason).toBe(
       'Needs upgradoor-dev:manage or upgradoor-dev:team_manage for a team that owns this host'
@@ -585,6 +595,10 @@ describe('needsOwnership', () => {
     expect(needsOwnership(login(['team_manage']))).toBe(true);
     expect(needsOwnership(login(['manage', 'team_manage_image']))).toBe(true);
     expect(needsOwnership(login(['team_details']))).toBe(false);
+  });
+
+  it('is false without the teams module', () => {
+    expect(needsOwnership({ ...login(['team_manage'], ['teku']), noTeams: true })).toBe(false);
   });
 });
 

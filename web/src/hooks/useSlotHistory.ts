@@ -20,7 +20,7 @@ interface SlotHistoryState {
 /**
  * useSlotHistory is the one place the participation graph gets its data
  * from: the slot history of the last windowSeconds, with the split per host
- * when the viewer may see it.
+ * when the viewer may see it. Without a network (enabled false) nothing is asked for.
  *
  * The window is asked for once, when the graph is shown and when the window
  * changes: it can be hours of slots, served in buckets. After that nothing is
@@ -32,13 +32,14 @@ interface SlotHistoryState {
  * stream reaches back), and a change to a span that stands for several hosts,
  * ask again.
  */
-export function useSlotHistory(windowSeconds: number): SlotHistoryState {
+export function useSlotHistory(windowSeconds: number, enabled = true): SlotHistoryState {
   const { api } = useApp();
   const priv = usePrivateAccess();
 
   const window = useQuery(s => (priv ? api.slots(windowSeconds, s) : api.publicSlots(windowSeconds, s)), {
     key: `slots/${priv ? 'user' : 'public'}/${windowSeconds}`,
     keepPrevious: true,
+    enabled,
   });
   const rows = useLive('slots').data?.rows;
 

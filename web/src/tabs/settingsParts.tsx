@@ -25,6 +25,8 @@ export interface FieldState {
   /** reason says why the field cannot be changed, when it cannot. */
   reason?: string;
   set: (value: string) => void;
+  /** layer: the field is a host group's, which may inherit the global value; value is then the inherited one. */
+  layer?: { inherits: boolean; inherited: string; inherit: () => void };
 }
 
 /** ROW_GRID is the form grid: the label column, then the control column of one width. */
@@ -83,7 +85,8 @@ export function FieldLabel({
  * with the default. The default is a button that puts it back.
  */
 export function Mark({ spec, state }: { spec: FieldSpec; state: FieldState }) {
-  const isDefault = sameValue(spec, state.value, state.fallback);
+  // In a layer the inherit control says where the value comes from.
+  const isDefault = state.layer !== undefined || sameValue(spec, state.value, state.fallback);
   if (!state.dirty && isDefault) return null;
 
   return (
@@ -128,73 +131,135 @@ export function FieldRow({ label, children }: { label: ReactNode; children: Reac
   );
 }
 
-/** SwitchChoice is a policy, or inherit: the entry follows its parent. */
-export type SwitchChoice = Policy | 'inherit';
-
-const SWITCH_LABEL: Record<SwitchChoice, string> = { inherit: 'Inherit', auto: 'Auto', manual: 'Manual' };
-
 /**
- * PolicySwitch is a policy as a segmented switch. With inherited it offers
- * inherit first; while it inherits, the policy it follows is outlined.
+ * PolicySwitch is a policy as a segmented switch.
  */
 export function PolicySwitch({
   label,
   value,
-  inherited,
   disabled,
   reason,
   onChange,
 }: {
   label: string;
-  value: SwitchChoice;
-  /** inherited is the parent's policy; without it there is no inherit. */
-  inherited?: Policy;
+  value: Policy;
   disabled: boolean;
   /** reason says why a disabled switch cannot be changed. */
   reason?: string;
-  onChange: (choice: SwitchChoice) => void;
+  onChange: (choice: Policy) => void;
 }) {
-  const options: SwitchChoice[] = inherited ? ['inherit', ...POLICIES] : [...POLICIES];
-
   return (
     <div
       role="group"
       aria-label={label}
       className="inline-flex shrink-0 divide-x divide-border-strong rounded-sm border border-border-strong"
     >
-      {options.map(o => {
+      {POLICIES.map(o => {
         const pressed = o === value;
-        const ghost = value === 'inherit' && o === inherited;
         return (
           <button
             key={o}
             type="button"
             aria-pressed={pressed}
             disabled={disabled}
-            title={
-              disabled && reason
-                ? reason
-                : o === 'inherit'
-                  ? `Inherit: ${inherited ?? ''}`
-                  : `${POLICY_LABEL[o]}: ${POLICY_MEANING[o]}`
-            }
+            title={disabled && reason ? reason : `${POLICY_LABEL[o]}: ${POLICY_MEANING[o]}`}
             onClick={() => {
               if (!pressed) onChange(o);
             }}
             className={cx(
               'h-7 min-w-14 px-2.5 text-xs/5 font-medium first:rounded-l-xs last:rounded-r-xs disabled:cursor-not-allowed max-sm:h-9',
-              pressed
-                ? 'bg-surface-selected text-foreground'
-                : ghost
-                  ? 'text-foreground outline-1 -outline-offset-4 outline-accent outline-dashed'
-                  : 'text-muted enabled:hover:bg-surface-hover',
-              disabled && !pressed && !ghost && 'opacity-50'
+              pressed ? 'bg-surface-selected text-foreground' : 'text-muted enabled:hover:bg-surface-hover',
+              disabled && !pressed && 'opacity-50'
             )}
           >
-            {SWITCH_LABEL[o]}
+            {o === 'auto' ? 'Auto' : 'Manual'}
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** Choice is an own value an InheritField offers in its select, with its label. */
+export interface Choice<T extends string> {
+  value: T;
+  label: string;
+}
+
+/** POLICY_CHOICES are the policies as choices. */
+export const POLICY_CHOICES: readonly Choice<Policy>[] = POLICIES.map(p => ({ value: p, label: POLICY_LABEL[p] }));
+
+const INHERIT = 'inherit';
+const OWN = 'own';
+
+/**
+ * InheritField is a value that is its own or follows an inherited one. Its
+ * select offers inherit, named with the value it follows and outlined dashed
+ * while chosen, then the own values: the choices, or "Own value" with its
+ * editor (children) beside it. Choosing own starts from the inherited value.
+ */
+export function InheritField<T extends string>({
+  label,
+  own,
+  inherited,
+  text = String,
+  chain,
+  choices,
+  disabled,
+  reason,
+  onChange,
+  children,
+}: {
+  label: string;
+  /** own is the value of its own; undefined inherits. */
+  own: T | undefined;
+  inherited: T;
+  /** text renders a value for a person. */
+  text?: (value: T) => string;
+  /** chain says what an inheriting value follows, for its tooltip. */
+  chain?: string;
+  choices?: readonly Choice<T>[];
+  disabled: boolean;
+  /** reason says why a disabled field cannot be changed. */
+  reason?: string;
+  onChange: (own: T | undefined) => void;
+  /** children edit an own value without choices. */
+  children?: ReactNode;
+}) {
+  const inherits = own === undefined;
+
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <select
+        aria-label={label}
+        value={inherits ? INHERIT : choices ? own : OWN}
+        disabled={disabled}
+        title={
+          disabled && reason ? reason : inherits ? (chain ?? `inherits ${text(inherited)}`) : `own value: ${text(own)}`
+        }
+        onChange={e => {
+          const v = e.target.value;
+          onChange(v === INHERIT ? undefined : v === OWN ? inherited : (v as T));
+        }}
+        className={cx(
+          'h-7 max-w-full min-w-36 cursor-pointer rounded-sm border px-1.5 text-xs/5 font-medium disabled:cursor-not-allowed disabled:opacity-60 max-sm:h-9',
+          inherits
+            ? 'border-dashed border-accent bg-surface text-muted'
+            : 'border-border-strong bg-surface-selected text-foreground'
+        )}
+      >
+        <option value={INHERIT}>Inherit · {text(inherited)}</option>
+        {choices ? (
+          choices.map(c => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))
+        ) : (
+          <option value={OWN}>Own value</option>
+        )}
+      </select>
+      {!inherits && !choices && children}
     </div>
   );
 }
@@ -243,7 +308,7 @@ export function TreeRow({
  */
 export function TreeMarks({ fields }: { fields: readonly { spec: FieldSpec; state: FieldState }[] }) {
   const shown = fields.flatMap(({ spec, state }) => {
-    const isDefault = sameValue(spec, state.value, state.fallback);
+    const isDefault = state.layer !== undefined || sameValue(spec, state.value, state.fallback);
     return state.dirty || state.error || !isDefault ? [{ spec, state, isDefault }] : [];
   });
   if (shown.length === 0) return null;

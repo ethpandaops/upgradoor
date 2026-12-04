@@ -170,8 +170,11 @@ function HostHeader({
 }) {
   const verbs = list(h.verbs);
   const state = hostState(row ?? { name: h.name, updatePending: false, summary: h });
+  const { config } = useApp();
   const owners = hostOwners(h);
   const kinds = [...new Set(list(h.containers).flatMap(c => (c.managed && c.kind ? [c.kind.toUpperCase()] : [])))];
+  // The group is named once there is more than the default one.
+  const grouped = list(useLive('hostGroups').data?.groups).some(g => g.name !== '');
 
   return (
     <>
@@ -188,8 +191,18 @@ function HostHeader({
       </div>
       {state?.detail && <p className="text-xs/5 text-muted">{state.detail}</p>}
       <p aria-label="Facts" className="flex flex-wrap gap-x-2 text-xs/5 text-muted">
-        <span title="The teams that own a container of this host">{owners.join(', ') || 'no team'}</span>
-        <span aria-hidden="true">·</span>
+        {(grouped || h.group) && (
+          <>
+            <span title="The host group">group {h.group || config.network || 'default'}</span>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        {config.modules.teams && (
+          <>
+            <span title="The teams that own a container of this host">{owners.join(', ') || 'no team'}</span>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
         <span>{kinds.join(' ') || 'no client'}</span>
         <span aria-hidden="true">·</span>
         {!h.reduced && (
@@ -262,9 +275,20 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function OverviewPane({ host: h, onAction }: { host: HostDetail; onAction: (intent: ActionIntent) => void }) {
+  const { config } = useApp();
   const needs = list(h.needs);
   const lease = list(h.leases).find(l => l.id === h.plan.leaseId);
   const verbs = list(h.verbs);
+  const busy = list(h.busy);
+  const checks = list(h.checks);
+  const group = list(useLive('hostGroups').data?.groups).find(g => g.name === (h.group ?? ''));
+  // A host of a group the network gates keeps its node facts, probes or not; others only show what they have.
+  const node =
+    h.node.el !== undefined ||
+    h.node.cl !== undefined ||
+    h.assignedValidators > 0 ||
+    h.plan.weight > 0 ||
+    (config.modules.network && (group?.network ?? true));
 
   return (
     <>
@@ -375,30 +399,76 @@ function OverviewPane({ host: h, onAction }: { host: HostDetail; onAction: (inte
         </Group>
       )}
 
-      <Group title="Node">
-        <Facts>
-          {!h.reduced && (
-            <>
-              <Fact label="EL">
-                {h.node.el ? <ELLine el={h.node.el} /> : <span className="text-muted">no probe</span>}
+      {(busy.length > 0 || checks.length > 0) && (
+        <Group title="Busy and checks">
+          <Facts>
+            {busy.length > 0 && (
+              <Fact label="busy">
+                <ul aria-label="Busy checks" className="flex flex-col gap-0.5">
+                  {busy.map(b => (
+                    <li key={b.name} className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono">{b.name}</span>
+                      <Badge
+                        tone={b.error ? 'danger' : b.busy ? 'warning' : 'success'}
+                        title={
+                          b.scope === 'group'
+                            ? 'Keeps the other hosts of its group from being disrupted'
+                            : 'Keeps this host from being disrupted'
+                        }
+                      >
+                        {b.error ? 'error' : b.busy ? 'busy' : 'idle'} · {b.scope}
+                      </Badge>
+                      {(b.error ?? b.reason) && (
+                        <span className={b.error ? 'text-danger' : 'text-muted'}>{b.error ?? b.reason}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               </Fact>
-              <Fact label="CL">
-                {h.node.cl ? <CLLine cl={h.node.cl} /> : <span className="text-muted">no probe</span>}
+            )}
+            {checks.length > 0 && (
+              <Fact label="checks">
+                <ul aria-label="Health checks" className="flex flex-col gap-0.5">
+                  {checks.map(c => (
+                    <li key={c.name} className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono">{c.name}</span>
+                      <Badge tone={c.healthy ? 'success' : 'danger'}>{c.healthy ? 'healthy' : 'failing'}</Badge>
+                      {c.error && <span className="text-danger">{c.error}</span>}
+                    </li>
+                  ))}
+                </ul>
               </Fact>
-            </>
-          )}
-          <Fact label="attesting">
-            {h.plan.weight === 0
-              ? 'no validators'
-              : h.plan.liveKnown
-                ? `${percentOf(h.plan.live, h.plan.weight)} (${h.plan.live}/${h.plan.weight})`
-                : 'unknown'}
-          </Fact>
-          <Fact label="validators">
-            <AssignedValidators host={h} />
-          </Fact>
-        </Facts>
-      </Group>
+            )}
+          </Facts>
+        </Group>
+      )}
+
+      {node && (
+        <Group title="Node">
+          <Facts>
+            {!h.reduced && (
+              <>
+                <Fact label="EL">
+                  {h.node.el ? <ELLine el={h.node.el} /> : <span className="text-muted">no probe</span>}
+                </Fact>
+                <Fact label="CL">
+                  {h.node.cl ? <CLLine cl={h.node.cl} /> : <span className="text-muted">no probe</span>}
+                </Fact>
+              </>
+            )}
+            <Fact label="attesting">
+              {h.plan.weight === 0
+                ? 'no validators'
+                : h.plan.liveKnown
+                  ? `${percentOf(h.plan.live, h.plan.weight)} (${h.plan.live}/${h.plan.weight})`
+                  : 'unknown'}
+            </Fact>
+            <Fact label="validators">
+              <AssignedValidators host={h} />
+            </Fact>
+          </Facts>
+        </Group>
+      )}
 
       {h.resources && (
         <Group title="System resources">
@@ -818,6 +888,9 @@ function ActionRow({
   intent: ActionIntent;
   onAction: (intent: ActionIntent) => void;
 }) {
+  // Without the teams module the action's teams allow nothing.
+  const teams = useApp().config.modules.teams ? list(a.teams) : [];
+
   return (
     <li
       aria-label={`Action ${a.name}`}
@@ -836,9 +909,9 @@ function ActionRow({
         </span>
       </div>
       {a.description && <p className="text-muted">{a.description}</p>}
-      {(a.feature || list(a.teams).length > 0) && (
+      {(a.feature || teams.length > 0) && (
         <p className="text-faint">
-          allowed for {[a.feature, ...list(a.teams).map(t => `team ${t}`)].filter(Boolean).join(', ')}
+          allowed for {[a.feature, ...teams.map(t => `team ${t}`)].filter(Boolean).join(', ')}
         </p>
       )}
       {last ? (

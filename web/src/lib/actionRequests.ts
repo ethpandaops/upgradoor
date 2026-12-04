@@ -33,6 +33,8 @@ interface DisruptiveOptions extends HostSelection {
   ignoreBudget: boolean;
   /** ignoreGate passes a closed network gate; absent is false. */
   ignoreGate?: boolean;
+  /** ignoreWindow passes the host group's closed grant window; absent is false. */
+  ignoreWindow?: boolean;
   reason: string;
 }
 
@@ -55,6 +57,7 @@ export function buildRollRequest(o: RollOptions): RollRequest {
     force: o.timing === 'staggered' && o.force,
     ignoreBudget: o.ignoreBudget,
     ignoreGate: o.ignoreGate === true,
+    ignoreWindow: o.ignoreWindow === true,
     reason: o.reason.trim(),
   };
 }
@@ -68,6 +71,7 @@ export function buildRebootRequest(o: DisruptiveOptions): RebootRequest {
     force: o.timing === 'staggered' && o.force,
     ignoreBudget: o.ignoreBudget,
     ignoreGate: o.ignoreGate === true,
+    ignoreWindow: o.ignoreWindow === true,
     reason: o.reason.trim(),
   };
 }
@@ -158,6 +162,13 @@ function timingText(o: DisruptiveOptions): string[] {
     lines.push(
       'Despite the network state: the hosts pass a closed network gate, whatever its reason. ' +
         'The budget, the host limit and the canary still apply. This is recorded in the audit log.'
+    );
+  }
+
+  if (o.ignoreWindow === true) {
+    lines.push(
+      "Outside the grant window: the hosts pass their host group's closed grant window. " +
+        'The budget, the network gate and the canary still apply. This is recorded in the audit log.'
     );
   }
 
@@ -348,7 +359,8 @@ export function describeCall(call: ActionCall): string[] {
     case 'ignore-window':
       return [
         `Let rollout ${call.body.rollout} pass its host group's grant window while it is closed.`,
-        'The availability budget, the network gate and the canary still apply. This is recorded in the audit log.',
+        'The availability budget, the host limit, the network gate and the canary still apply. Other rollouts of ' +
+          'the group keep waiting for the window to open. This is recorded in the audit log.',
       ];
     case 'approve-lease':
       return [

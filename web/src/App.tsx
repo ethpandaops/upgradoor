@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 import { errorText, type ApiClient } from './api/client';
-import type { Config } from './api/types';
+import type { Config, Modules } from './api/types';
 import { AppContext, useAuthState, type AppServices } from './appContext';
 import { canViewPrivate, type AuthStore } from './auth/authStore';
 import { Header } from './components/Header';
@@ -77,17 +77,23 @@ const PRIVATE_TABS: ReadonlySet<TabId> = new Set([
  * every other login the Settings tab would be a page of controls it cannot
  * use; the data sources are served to admin only, the audit log to audit only. The SSH logins need
  * audit too, and show once a host has reported one (ssh). Without an auth provider
- * (open mode) everything is shown. This only decides what is offered: the
- * controller decides what each request may do.
+ * (open mode) everything is shown. The clients need the teams module, the data
+ * sources (beacon endpoints, validator ranges) the network. This only decides
+ * what is offered: the controller decides what each request may do.
  */
-export function visibleTabs(access: {
-  priv: boolean;
-  admin: boolean;
-  hostDetails: boolean;
-  audit: boolean;
-  ssh: boolean;
-}): TabId[] {
+export function visibleTabs(
+  access: {
+    priv: boolean;
+    admin: boolean;
+    hostDetails: boolean;
+    audit: boolean;
+    ssh: boolean;
+  },
+  modules: Modules
+): TabId[] {
   return TABS.filter(id => {
+    if (id === 'clients' && !modules.teams) return false;
+    if (id === 'sources' && !modules.network) return false;
     if (id === 'ssh') return access.priv && access.audit && access.ssh;
     if (ADMIN_TABS.has(id)) return access.admin;
     if (DETAIL_TABS.has(id)) return access.priv && access.hostDetails;
@@ -212,8 +218,8 @@ function ShellBody({ auth, config, mock }: { auth: AuthStore; config: Config; mo
   const ssh = auditHead.data?.sshLogins === true;
   const sshPending = priv && audit && auditHead.data === undefined && auditHead.error === undefined;
   const tabs = useMemo(
-    () => visibleTabs({ priv, admin, hostDetails, audit, ssh }),
-    [priv, admin, hostDetails, audit, ssh]
+    () => visibleTabs({ priv, admin, hostDetails, audit, ssh }, config.modules),
+    [priv, admin, hostDetails, audit, ssh, config.modules]
   );
 
   // A tab that is not in the menu is not shown either: its URL, and the tab a

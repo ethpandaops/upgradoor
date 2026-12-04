@@ -17,10 +17,14 @@ function Panel({ name, onClose = () => undefined }: { name: string; onClose?: ()
   );
 }
 
-async function openDrawer(name: string, opts: Parameters<typeof createHarness>[0] = { mode: 'open' }) {
+async function openDrawer(
+  name: string,
+  opts: Parameters<typeof createHarness>[0] = { mode: 'open' },
+  modules?: Parameters<typeof renderWithApp>[2]
+) {
   const user = userEvent.setup();
   const h = await createHarness(opts);
-  renderWithApp(<Panel name={name} />, h);
+  renderWithApp(<Panel name={name} />, h, modules);
   const drawer = await screen.findByRole('complementary', { name: `Host ${name}` });
   await within(drawer).findByRole('tablist');
   const tab = (label: string) => user.click(within(drawer).getByRole('tab', { name: label }));
@@ -41,6 +45,36 @@ describe('HostDrawer header', () => {
         .getAllByRole('button')
         .map(b => b.textContent)
     ).toEqual(['Roll…', 'Reboot…', 'Hold…', 'Mark offline…', 'Forget…', 'Actions']);
+  });
+});
+
+describe('HostDrawer host groups and modules', () => {
+  it('names the group, lists the busy and health checks and leaves out the node of a runner host', async () => {
+    const { drawer } = await openDrawer('tooling-1', { mode: 'open', fleet: 'groups' });
+
+    expect(await within(drawer).findByText('group sync-test-ci')).toBeInTheDocument();
+    const checks = within(drawer).getByRole('region', { name: 'Busy and checks' });
+    expect(within(checks).getByRole('list', { name: 'Busy checks' })).toHaveTextContent(
+      'ci-jobbusy · hostjob 4711 running'
+    );
+    const health = within(checks).getByRole('list', { name: 'Health checks' });
+    expect(health).toHaveTextContent('diskfailing92% used');
+    expect(health).toHaveTextContent('runnerhealthy');
+    expect(within(drawer).queryByRole('region', { name: 'Node' })).not.toBeInTheDocument();
+  });
+
+  it('keeps a devnet host as it is: no group, no checks, the node', async () => {
+    const { drawer } = await openDrawer('tooling-1');
+
+    expect(within(drawer).getByLabelText('Facts')).not.toHaveTextContent('group');
+    expect(within(drawer).queryByRole('region', { name: 'Busy and checks' })).not.toBeInTheDocument();
+    expect(within(drawer).getByRole('region', { name: 'Node' })).toHaveTextContent('no probe');
+  });
+
+  it('names no teams without the teams module', async () => {
+    const { drawer } = await openDrawer('lighthouse-geth-2', { mode: 'open' }, { network: true, teams: false });
+
+    expect(within(drawer).getByLabelText('Facts')).toHaveTextContent(/^EL CL VC·agent /);
   });
 });
 

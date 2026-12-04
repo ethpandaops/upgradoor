@@ -5,15 +5,19 @@ import type { SettingsBody } from '../api/types';
 import golden from '../api/wire.golden.json';
 import {
   FIELDS,
+  LAYER_FIELDS,
   changedSettings,
+  dirtyKeys,
   errorField,
   fieldSpec,
   fromForm,
+  groupNameProblem,
   kindPolicy,
   kindRows,
   teamRows,
   sameValue,
   toForm,
+  toLayerForm,
   validateField,
   validateForm,
   valueText,
@@ -106,7 +110,7 @@ describe('the settings form', () => {
     const stored = (golden.rest.settings as unknown as SettingsBody).settings;
     const form = { ...toForm(stored), minPeers: '5', leaseTtl: '1800s' };
 
-    expect(changedSettings(form, stored)).toEqual({ minPeers: 5 });
+    expect(changedSettings(form, toForm(stored))).toEqual({ minPeers: 5 });
   });
 });
 
@@ -128,7 +132,9 @@ describe('the policy per kind', () => {
     const stored = { ...defaultSettings(), policyKinds: { cl: 'manual' as const, other: 'auto' as const } };
     const form = { ...toForm(stored), policyKinds: '{"other":"auto","cl":"manual","vc":"manual"}' };
 
-    expect(changedSettings(form, stored)).toEqual({ policyKinds: { cl: 'manual', other: 'auto', vc: 'manual' } });
+    expect(changedSettings(form, toForm(stored))).toEqual({
+      policyKinds: { cl: 'manual', other: 'auto', vc: 'manual' },
+    });
     expect(sameValue(kinds, '{"other":"auto","cl":"manual"}', toForm(stored).policyKinds)).toBe(true);
   });
 
@@ -170,7 +176,9 @@ describe('the policy per team', () => {
   it('is sent as a whole map and says what is set', () => {
     const stored = defaultSettings();
     const form = { ...toForm(stored), policyClients: '{"vc":{},"cl":{"teku":"auto","lighthouse":"manual"}}' };
-    expect(changedSettings(form, stored)).toEqual({ policyClients: { cl: { lighthouse: 'manual', teku: 'auto' } } });
+    expect(changedSettings(form, toForm(stored))).toEqual({
+      policyClients: { cl: { lighthouse: 'manual', teku: 'auto' } },
+    });
     expect(sameValue(teams, '{"el":{}}', '{}')).toBe(true);
     expect(valueText(teams, '{}')).toBe('every team inherits');
     expect(valueText(teams, form.policyClients)).toBe('lighthouse cl manual, teku cl auto');
@@ -213,13 +221,66 @@ describe('the grant window', () => {
     expect(sameValue(window, span('mon', '02:00', '240m'), toForm(stored).grantWindow)).toBe(true);
 
     const form = { ...toForm(stored), grantWindow: span('fri mon', '02:00', '4h') };
-    expect(changedSettings(form, stored)).toEqual({
+    expect(changedSettings(form, toForm(stored))).toEqual({
       grantWindow: { spans: [{ days: ['mon', 'fri'], start: '02:00', duration: '4h' }] },
     });
-    expect(changedSettings({ ...form, grantWindow: '{}' }, stored)).toEqual({ grantWindow: {} });
+    expect(changedSettings({ ...form, grantWindow: '{}' }, toForm(stored))).toEqual({ grantWindow: {} });
   });
 
   it('finds a controller message about it', () => {
     expect(errorField('grantWindow: start "2:00" is not HH:MM')).toBe('grantWindow');
+  });
+});
+
+describe('a host group layer', () => {
+  const base = toForm(defaultSettings());
+
+  it('holds only what the group sets', () => {
+    expect(toLayerForm({ maxLeasedPercent: 50, canary: false, readyStableFor: '2m0s' })).toEqual({
+      maxLeasedPercent: '50',
+      canary: 'false',
+      readyStableFor: '2m',
+    });
+  });
+
+  it('checks what it holds, and baselineGrace of the base against it', () => {
+    expect(validateForm({ minPeers: '0' }, base)).toEqual({ minPeers: 'must be at least 1' });
+    // The base's own values are not the layer's problem.
+    expect(validateForm({}, { ...base, minPeers: '0' })).toEqual({});
+    expect(validateForm({ readyStableFor: '20m' }, base)).toEqual({
+      readyStableFor: 'must be at most Baseline grace (15m)',
+    });
+    expect(validateForm({ readinessTimeout: '10m' }, base)).toEqual({
+      readinessTimeout: 'must be at least Baseline grace (15m)',
+    });
+  });
+
+  it('sends what changed, null for a setting it no longer holds', () => {
+    const stored = { maxLeasedPercent: '50', canary: 'false', actionPolicies: '{"prune":"auto"}' };
+    const form = { canary: 'false', policyReboot: 'auto', actionPolicies: '{"prune":"auto","fsck":"manual"}' };
+
+    expect(dirtyKeys(form, stored, true)).toEqual(['policyReboot', 'actionPolicies', 'maxLeasedPercent']);
+    expect(changedSettings(form, stored, base)).toEqual({
+      policyReboot: 'auto',
+      actionPolicies: { fsck: 'manual', prune: 'auto' },
+      maxLeasedPercent: null,
+    });
+    // In a layer an action's manual is its own: it overrides an auto of the base.
+    expect(valueText(fieldSpec('actionPolicies'), form.actionPolicies, true)).toBe('fsck manual, prune auto');
+  });
+
+  it('maps a controller message to a setting of the layer', () => {
+    expect(errorField('baselineGrace must be between readyStableFor and readinessTimeout', LAYER_FIELDS)).toBe(
+      'readyStableFor'
+    );
+  });
+
+  it('takes a group name as the controller does', () => {
+    expect(groupNameProblem('sync-test-ci', [])).toBeNull();
+    expect(groupNameProblem('a.b_c', [])).toBeNull();
+    expect(groupNameProblem('-a', [])).toMatch(/^must start/);
+    expect(groupNameProblem('a b', [])).toMatch(/^must start/);
+    expect(groupNameProblem('x'.repeat(254), [])).toMatch(/^must start/);
+    expect(groupNameProblem('ci', ['ci'])).toBe('is a group already');
   });
 });

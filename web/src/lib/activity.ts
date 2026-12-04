@@ -5,6 +5,7 @@ import {
   list,
   type DeployWindow,
   type Gate,
+  type HostGroupRow,
   type HostListing,
   type QueueEntry,
   type Rollout,
@@ -24,7 +25,10 @@ type AttentionKind =
   | 'held'
   | 'incompatible'
   | 'silent'
-  | 'verb';
+  | 'verb'
+  | 'group-busy'
+  | 'busy'
+  | 'window';
 
 export interface AttentionItem {
   /** Stable key for the list. */
@@ -45,10 +49,14 @@ function waitingHosts(n: number): string {
   return n === 1 ? '1 host waits' : `${n} hosts wait`;
 }
 
+/** UNKNOWN_BUSY starts the busy reason of a group whose group-scope check reporter is stale. */
+const UNKNOWN_BUSY = 'state unknown';
+
 /**
  * attentionItems groups everything that keeps hosts from being served until
- * the network recovers or a person acts: what is broken (a closed gate, a
- * halted rollout) first, then what merely waits for a decision.
+ * the network recovers, a host group's window opens, a busy host is done or a
+ * person acts: what is broken (a closed gate, a halted rollout) first, then
+ * what merely waits. Without a network gate is undefined.
  */
 export function attentionItems(input: {
   gate: Gate | undefined;
@@ -57,6 +65,9 @@ export function attentionItems(input: {
   queue: readonly QueueEntry[];
   rollouts: readonly Rollout[];
   hosts: readonly HostListing[];
+  hostGroups?: readonly HostGroupRow[];
+  /** fleet names the default host group. */
+  fleet?: string;
 }): AttentionItem[] {
   const { queue } = input;
   const items: AttentionItem[] = [];
@@ -141,7 +152,7 @@ export function attentionItems(input: {
 
   // An auto rollout at the closed gate rolls through it only once a person approves it.
   const byHost = new Map(queue.map(q => [q.host, q]));
-  for (const rollout of input.rollouts) {
+  for (const rollout of input.gate ? input.rollouts : []) {
     if (!approvableAtGate(rollout, byHost)) continue;
     const hosts = queue.filter(q => q.wait === 'gate' && q.rollout === rollout.id).map(q => q.host);
     items.push({
@@ -197,6 +208,54 @@ export function attentionItems(input: {
       title: silent.length === 1 ? `${silent[0] as string} is silent` : `${silent.length} hosts are silent`,
       detail: 'The agent has stopped syncing; the host is left alone until it reports again.',
       hosts: silent,
+    });
+  }
+
+  // Busy and window waits clear by themselves; an unknown busy state is told per host group.
+  const groupOf = new Map(input.hosts.map(h => [h.name, h.group ?? '']));
+  const label = (name: string) => name || input.fleet || 'default';
+  const unknown = list(input.hostGroups).filter(g => g.busy?.startsWith(UNKNOWN_BUSY));
+
+  for (const g of unknown) {
+    const waiting = hostsWaiting('busy').filter(h => groupOf.get(h) === g.name);
+    items.push({
+      id: `group-busy/${g.name}`,
+      kind: 'group-busy',
+      tone: 'warning',
+      title: `The busy state of ${label(g.name)} is unknown`,
+      detail:
+        `Busy ${g.busy ?? UNKNOWN_BUSY}: no host of the group is disrupted until it reports again` +
+        (waiting.length > 0 ? `. ${waitingHosts(waiting.length)}.` : '.'),
+      hosts: waiting,
+    });
+  }
+
+  const busy = hostsWaiting('busy').filter(h => !unknown.some(g => g.name === groupOf.get(h)));
+  if (busy.length > 0) {
+    items.push({
+      id: 'busy',
+      kind: 'busy',
+      tone: 'warning',
+      title: busy.length === 1 ? `${busy[0] as string} is busy` : `${busy.length} hosts are busy`,
+      detail: 'A busy check keeps the host from being disrupted; it is served once the check clears.',
+      hosts: busy,
+    });
+  }
+
+  const windows = new Map<string, string[]>();
+  for (const h of hostsWaiting('window')) {
+    const g = groupOf.get(h) ?? '';
+    windows.set(g, [...(windows.get(g) ?? []), h]);
+  }
+  for (const [g, hosts] of windows) {
+    const next = list(input.hostGroups).find(row => row.name === g)?.windowNext;
+    items.push({
+      id: `window/${g}`,
+      kind: 'window',
+      tone: 'warning',
+      title: `The grant window of ${label(g)} is closed`,
+      detail: `No new lease until it opens${next ? ` at ${absoluteTime(next)}` : ''}. ${waitingHosts(hosts.length)}.`,
+      hosts,
     });
   }
 

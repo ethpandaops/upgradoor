@@ -131,6 +131,29 @@ export function ignoreGateIntent(
 }
 
 /**
+ * ignoreWindowIntent lets one rollout pass its host group's closed grant
+ * window. reasons are the window waits of its members, shown in the dialog.
+ */
+export function ignoreWindowIntent(
+  title: string,
+  rollout: string,
+  client: string | undefined,
+  hostAction: RolloutAction | undefined,
+  reasons: readonly string[]
+): ActionIntent {
+  return {
+    kind: 'call',
+    title,
+    verb: 'Roll outside the window',
+    danger: true,
+    notes: reasons.map(r => `Grant window: ${r}`),
+    rolloutClient: client ?? '',
+    rolloutAction: hostAction,
+    make: reason => ({ action: 'ignore-window', body: buildScopeRequest(rollout, reason) }),
+  };
+}
+
+/**
  * ignoreBudgetIntent lets one rollout skip the availability budget (and the
  * network gate). reasons are the budget waits of its members, shown in the
  * dialog.

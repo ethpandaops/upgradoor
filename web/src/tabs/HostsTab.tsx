@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { list, type HostListing, type PublicImageRef } from '../api/types';
 import { useApp, useAuthState, usePrivateAccess } from '../appContext';
@@ -32,8 +32,11 @@ import { absoluteTime, displayImage, formatDuration, formatPercent, isZeroTime, 
 import { hostActionIntent } from '../lib/hostActions';
 import { holdIntent } from '../lib/intents';
 import { HostDrawer } from './HostDetailPanel';
+import { HostGroupSection } from './HostGroupSection';
 import {
   attestingShare,
+  groupHostRows,
+  hostGroupStats,
   hostOwners,
   hostState,
   matchesFilter,
@@ -44,29 +47,55 @@ import {
   type SortKey,
 } from './hostRows';
 
-/** HOST_PAGE_SIZE is how many hosts the table shows at a time. */
+/** HOST_PAGE_SIZE is how many hosts a table shows at a time. */
 const HOST_PAGE_SIZE = 100;
+
+/** HostColumns says which columns a host table has. */
+interface HostColumns {
+  priv: boolean;
+  /** details: the login reads the system of the hosts (details). */
+  details: boolean;
+  /** node: the client columns and Attesting; without, Busy and Checks. */
+  node: boolean;
+  attesting: boolean;
+  teams: boolean;
+}
+
+/** privateColumns is the number of columns after the clients' that a login sees. */
+function privateColumns(c: HostColumns): number {
+  return 3 + (c.details ? 5 : 0) + (c.node ? (c.attesting ? 1 : 0) : 2);
+}
+
+function columnCount(c: HostColumns): number {
+  return (c.priv ? 1 : 0) + 1 + (c.node ? 6 : 0) + (c.priv ? privateColumns(c) : 1);
+}
+
 /**
  * HostsTab is the fleet table. Logged out it shows only the public data
  * (name, EL / CL image, update marker); logged in the same table gains the
  * host's state, and a row opens the host's details and actions in a drawer
- * (?host=<name>). Actions on several hosts go through the selection.
+ * (?host=<name>). Actions on several hosts go through the selection. With
+ * hosts in other host groups than the default one, each group has a section
+ * and a table of its own; filter, sort and selection are the page's.
  */
 export function HostsTab() {
-  const { auth } = useApp();
+  const { auth, config } = useApp();
   const priv = usePrivateAccess();
   const authEnabled = useAuthState(auth).enabled;
 
   const publicHosts = useLive('public-hosts');
   const hosts = useLive('hosts', priv);
   const plan = useLive('plan', priv);
+  const hostGroups = useLive('hostGroups', priv);
 
   // Kept across tabs: the graph on the Overview leads here with a host's name.
   const [filter, setFilter] = useKept('hosts.filter', '');
+  const [collapsed, setCollapsed] = useKept<ReadonlySet<string>>('hosts.collapsed', new Set());
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({ key: 'name', direction: 'asc' });
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [openHost, setOpenHost] = useSearchParam('host');
-  const [page, setPage] = useState(0);
+  // The page of each section's table, by host group.
+  const [pages, setPages] = useState<Readonly<Record<string, number>>>({});
 
   const actions = useActions();
   const { login, hostDetails } = usePermissions();
@@ -84,12 +113,22 @@ export function HostsTab() {
       ),
     [allRows, filter, sort]
   );
+  const stats = useMemo(() => hostGroupStats(allRows), [allRows]);
+  const sections = useMemo(
+    () => (stats.grouped ? groupHostRows(rows, list(hostGroups.data?.groups)) : [{ name: '', rows }]),
+    [stats.grouped, rows, hostGroups.data]
+  );
 
-  // One page of the table at a time: a fleet of a thousand hosts is not a
-  // thousand rows in the page. A new filter or sort starts at the first.
-  const pages = Math.max(1, Math.ceil(rows.length / HOST_PAGE_SIZE));
-  const current = Math.min(page, pages - 1);
-  const pageRows = rows.slice(current * HOST_PAGE_SIZE, (current + 1) * HOST_PAGE_SIZE);
+  // The order the drawer steps through: the rows of the open sections, each with its section's page.
+  const order = useMemo(
+    () =>
+      sections
+        .filter(sec => !stats.grouped || !collapsed.has(sec.name))
+        .flatMap(sec =>
+          sec.rows.map((r, i) => ({ name: r.name, group: sec.name, page: Math.floor(i / HOST_PAGE_SIZE) }))
+        ),
+    [sections, stats.grouped, collapsed]
+  );
 
   const known = useMemo(() => new Set(allRows.map(r => r.name)), [allRows]);
   // A selected host that was forgotten meanwhile drops out of the selection.
@@ -108,7 +147,7 @@ export function HostsTab() {
 
   const sortBy = (key: SortKey) => {
     setSort(prev => ({ key, direction: prev.key === key && prev.direction === 'asc' ? 'desc' : 'asc' }));
-    setPage(0);
+    setPages({});
   };
   const sortColumn = (key: SortKey, label: string, title?: string): SortColumn => ({
     label,
@@ -120,17 +159,17 @@ export function HostsTab() {
     },
   });
 
-  const visibleNames = rows.map(r => r.name);
+  const visibleNames = order.map(o => o.name);
   const openIndex = openHost ? visibleNames.indexOf(openHost) : -1;
   const closeHost = useCallback(() => {
     setOpenHost('');
   }, [setOpenHost]);
   const stepTo = (index: number) => {
-    const name = visibleNames[index];
-    if (name === undefined) return undefined;
+    const to = order[index];
+    if (to === undefined) return undefined;
     return () => {
-      setOpenHost(name);
-      setPage(Math.floor(index / HOST_PAGE_SIZE));
+      setOpenHost(to.name);
+      setPages(prev => ({ ...prev, [to.group]: to.page }));
     };
   };
 
@@ -147,7 +186,24 @@ export function HostsTab() {
     return selection.filter(n => !visible.has(n));
   }, [rows, selection]);
   const allVisibleSelected = visibleNames.length > 0 && visibleNames.every(n => selected.has(n));
-  const columnCount = priv ? (hostDetails ? 17 : 12) : 8;
+  const selectAll = (
+    <input
+      type="checkbox"
+      aria-label="Select all hosts the filter shows, on every page"
+      checked={allVisibleSelected}
+      onChange={() => {
+        setSelected(allVisibleSelected ? new Set() : new Set(visibleNames));
+      }}
+      className="accent-accent"
+    />
+  );
+  const columns = (group: string): HostColumns => ({
+    priv,
+    details: hostDetails,
+    node: stats.nodes.has(group),
+    attesting: config.modules.network,
+    teams: config.modules.teams,
+  });
   const rollSelection: ActionIntent = {
     kind: 'roll',
     hosts: selection,
@@ -159,6 +215,38 @@ export function HostsTab() {
 
   const loading = publicHosts.loading || (priv && hosts.loading);
 
+  const table = (group: string, sectionRows: readonly HostRow[], label: string, head: ReactNode) => {
+    const page = pageOf(sectionRows, pages[group] ?? 0);
+    return (
+      <HostTable
+        label={label}
+        cols={columns(group)}
+        rows={page.rows}
+        empty={sectionRows.length === 0 ? filter : undefined}
+        selectAll={head}
+        sortColumn={sortColumn}
+        selected={selected}
+        openHost={openHost}
+        onSelect={name => {
+          setSelected(prev => toggle(prev, name));
+        }}
+        onOpen={name => {
+          setOpenHost(openHost === name ? '' : name);
+        }}
+      />
+    );
+  };
+  const pager = (group: string, sectionRows: readonly HostRow[], label: string) => (
+    <Pager
+      label={label}
+      count={sectionRows.length}
+      page={pageOf(sectionRows, pages[group] ?? 0).page}
+      onPage={next => {
+        setPages(prev => ({ ...prev, [group]: next }));
+      }}
+    />
+  );
+
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -169,42 +257,17 @@ export function HostsTab() {
           value={filter}
           onChange={e => {
             setFilter(e.target.value);
-            setPage(0);
+            setPages({});
           }}
           className={cx(INPUT_CLASS, 'w-72')}
         />
+        {stats.grouped && priv && selectAll}
         <span className="text-xs/5 text-muted">
           {rows.length === allRows.length
             ? plural(allRows.length, 'host')
             : `${rows.length} of ${plural(allRows.length, 'host')}`}
         </span>
-        {pages > 1 && (
-          <div role="group" aria-label="Pages" className="flex items-center gap-2 text-xs/5 text-muted">
-            <span className="min-w-24 text-right tabular-nums" aria-live="polite">
-              {current * HOST_PAGE_SIZE + 1}–{current * HOST_PAGE_SIZE + pageRows.length} of {rows.length}
-            </span>
-            <Button
-              dense
-              aria-label="Previous page"
-              disabled={current === 0}
-              onClick={() => {
-                setPage(current - 1);
-              }}
-            >
-              ‹ Previous
-            </Button>
-            <Button
-              dense
-              aria-label="Next page"
-              disabled={current >= pages - 1}
-              onClick={() => {
-                setPage(current + 1);
-              }}
-            >
-              Next ›
-            </Button>
-          </div>
-        )}
+        {!stats.grouped && pager('', rows, 'Pages')}
 
         {!priv && authEnabled && (
           <span className="text-xs/5 text-muted">Log in for host details, rollouts and actions.</span>
@@ -274,7 +337,7 @@ export function HostsTab() {
           filter={filter}
           onFilter={next => {
             setFilter(next);
-            setPage(0);
+            setPages({});
           }}
         />
       )}
@@ -288,86 +351,55 @@ export function HostsTab() {
         publicHosts.error === undefined && (
           <Empty>No host has talked to this controller yet. A host appears once its agent has synced.</Empty>
         )
+      ) : !stats.grouped ? (
+        table('', rows, 'Hosts', priv && selectAll)
+      ) : rows.length === 0 ? (
+        <Empty>No host matches “{filter}”.</Empty>
       ) : (
-        <Table label="Hosts" roomy>
-          <thead>
-            <tr>
-              {priv && (
-                <Th tight className="w-6 text-center">
+        sections.map(sec => {
+          const title = sec.name || config.network || 'default';
+          const total = stats.totals.get(sec.name) ?? 0;
+          const all = sec.rows.every(r => selected.has(r.name));
+          return (
+            <HostGroupSection
+              key={sec.name}
+              title={title}
+              count={
+                sec.rows.length === total ? plural(total, 'host') : `${sec.rows.length} of ${plural(total, 'host')}`
+              }
+              group={sec.info}
+              open={!collapsed.has(sec.name)}
+              onToggle={() => {
+                setCollapsed(prev => toggle(prev, sec.name));
+              }}
+              aside={pager(sec.name, sec.rows, `Pages of ${title}`)}
+            >
+              {table(
+                sec.name,
+                sec.rows,
+                `Hosts of ${title}`,
+                priv && (
                   <input
                     type="checkbox"
-                    aria-label="Select all hosts the filter shows, on every page"
-                    checked={allVisibleSelected}
+                    aria-label={`Select all hosts of ${title} the filter shows, on every page`}
+                    checked={all}
                     onChange={() => {
-                      setSelected(allVisibleSelected ? new Set() : new Set(visibleNames));
+                      setSelected(prev => {
+                        const next = new Set(prev);
+                        for (const r of sec.rows) {
+                          if (all) next.delete(r.name);
+                          else next.add(r.name);
+                        }
+                        return next;
+                      });
                     }}
                     className="accent-accent"
                   />
-                </Th>
+                )
               )}
-              <SortTh columns={[sortColumn('name', 'Host')]} />
-              <Th tight title="Execution client">
-                <span className="sr-only">Execution client</span>
-              </Th>
-              <SortTh columns={[sortColumn('el', 'Execution')]} />
-              <Th title="The digest of the execution client's image">EL digest</Th>
-              <Th tight title="Consensus client">
-                <span className="sr-only">Consensus client</span>
-              </Th>
-              <SortTh columns={[sortColumn('cl', 'Consensus')]} />
-              <Th title="The digest of the consensus client's image">CL digest</Th>
-              {priv ? (
-                <>
-                  <SortTh columns={[sortColumn('slot', 'State', 'What the scheduler does with the host')]} />
-                  <Th title="What the host waits for, or why it is in its state">Reason</Th>
-                  <SortTh
-                    columns={[sortColumn('attesting', 'Attesting', 'Validators live in the last complete epoch')]}
-                  />
-                  {hostDetails && (
-                    <>
-                      <SortTh columns={[sortColumn('cpu', 'CPU', 'CPU busy since the previous sync')]} />
-                      <SortTh columns={[sortColumn('memory', 'Memory', 'Memory not available')]} />
-                      <SortTh columns={[sortColumn('kernel', 'Kernel')]} />
-                      <SortTh className="hidden xl:table-cell" columns={[sortColumn('uptime', 'Uptime')]} />
-                      <SortTh columns={[sortColumn('security', 'Updates', 'Pending package updates')]} />
-                    </>
-                  )}
-                  <SortTh
-                    className="hidden 2xl:table-cell"
-                    columns={[sortColumn('lastSeen', 'Seen', 'When the agent last synced')]}
-                  />
-                </>
-              ) : (
-                <SortTh columns={[sortColumn('pending', 'State', 'The host has an update waiting')]} />
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.length === 0 && (
-              <tr>
-                <Td colSpan={columnCount} className="py-4 text-center text-muted">
-                  No host matches “{filter}”.
-                </Td>
-              </tr>
-            )}
-            {pageRows.map(row => (
-              <HostTableRow
-                key={row.name}
-                row={row}
-                priv={priv}
-                details={hostDetails}
-                selected={selected.has(row.name)}
-                open={openHost === row.name}
-                onSelect={() => {
-                  setSelected(prev => toggle(prev, row.name));
-                }}
-                onOpen={() => {
-                  setOpenHost(openHost === row.name ? '' : row.name);
-                }}
-              />
-            ))}
-          </tbody>
-        </Table>
+            </HostGroupSection>
+          );
+        })
       )}
 
       {priv && openHost && (
@@ -386,24 +418,188 @@ export function HostsTab() {
   );
 }
 
+/** pageOf is one page of rows; a page past the end is the last. */
+function pageOf<T>(rows: readonly T[], page: number): { page: number; pages: number; rows: readonly T[] } {
+  const pages = Math.max(1, Math.ceil(rows.length / HOST_PAGE_SIZE));
+  const current = Math.min(page, pages - 1);
+  return { page: current, pages, rows: rows.slice(current * HOST_PAGE_SIZE, (current + 1) * HOST_PAGE_SIZE) };
+}
+
+/** Pager pages through a table of a thousand hosts; nothing while one page holds them. */
+function Pager({
+  label,
+  count,
+  page,
+  onPage,
+}: {
+  label: string;
+  count: number;
+  page: number;
+  onPage: (page: number) => void;
+}) {
+  const pages = Math.ceil(count / HOST_PAGE_SIZE);
+  if (pages <= 1) return null;
+  const first = page * HOST_PAGE_SIZE;
+
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-2 text-xs/5 text-muted">
+      <span className="min-w-24 text-right tabular-nums" aria-live="polite">
+        {first + 1}–{Math.min(first + HOST_PAGE_SIZE, count)} of {count}
+      </span>
+      <Button
+        dense
+        aria-label="Previous page"
+        disabled={page === 0}
+        onClick={() => {
+          onPage(page - 1);
+        }}
+      >
+        ‹ Previous
+      </Button>
+      <Button
+        dense
+        aria-label="Next page"
+        disabled={page >= pages - 1}
+        onClick={() => {
+          onPage(page + 1);
+        }}
+      >
+        Next ›
+      </Button>
+    </div>
+  );
+}
+
+function HostTable({
+  label,
+  cols,
+  rows,
+  empty,
+  selectAll,
+  sortColumn,
+  selected,
+  openHost,
+  onSelect,
+  onOpen,
+}: {
+  label: string;
+  cols: HostColumns;
+  rows: readonly HostRow[];
+  /** empty is the filter that left no row. */
+  empty: string | undefined;
+  selectAll: ReactNode;
+  sortColumn: (key: SortKey, label: string, title?: string) => SortColumn;
+  selected: ReadonlySet<string>;
+  openHost: string;
+  onSelect: (name: string) => void;
+  onOpen: (name: string) => void;
+}) {
+  const { priv, details, node } = cols;
+
+  return (
+    <Table label={label} roomy>
+      <thead>
+        <tr>
+          {priv && (
+            <Th tight className="w-6 text-center">
+              {selectAll}
+            </Th>
+          )}
+          <SortTh columns={[sortColumn('name', 'Host')]} />
+          {node && (
+            <>
+              <Th tight title="Execution client">
+                <span className="sr-only">Execution client</span>
+              </Th>
+              <SortTh columns={[sortColumn('el', 'Execution')]} />
+              <Th title="The digest of the execution client's image">EL digest</Th>
+              <Th tight title="Consensus client">
+                <span className="sr-only">Consensus client</span>
+              </Th>
+              <SortTh columns={[sortColumn('cl', 'Consensus')]} />
+              <Th title="The digest of the consensus client's image">CL digest</Th>
+            </>
+          )}
+          {priv ? (
+            <>
+              <SortTh columns={[sortColumn('slot', 'State', 'What the scheduler does with the host')]} />
+              <Th title="What the host waits for, or why it is in its state">Reason</Th>
+              {node ? (
+                cols.attesting && (
+                  <SortTh
+                    columns={[sortColumn('attesting', 'Attesting', 'Validators live in the last complete epoch')]}
+                  />
+                )
+              ) : (
+                <>
+                  <SortTh columns={[sortColumn('busy', 'Busy', 'What keeps the host from being disrupted')]} />
+                  <SortTh columns={[sortColumn('checks', 'Checks', 'The health checks of the host')]} />
+                </>
+              )}
+              {details && (
+                <>
+                  <SortTh columns={[sortColumn('cpu', 'CPU', 'CPU busy since the previous sync')]} />
+                  <SortTh columns={[sortColumn('memory', 'Memory', 'Memory not available')]} />
+                  <SortTh columns={[sortColumn('kernel', 'Kernel')]} />
+                  <SortTh className="hidden xl:table-cell" columns={[sortColumn('uptime', 'Uptime')]} />
+                  <SortTh columns={[sortColumn('security', 'Updates', 'Pending package updates')]} />
+                </>
+              )}
+              <SortTh
+                className="hidden 2xl:table-cell"
+                columns={[sortColumn('lastSeen', 'Seen', 'When the agent last synced')]}
+              />
+            </>
+          ) : (
+            <SortTh columns={[sortColumn('pending', 'State', 'The host has an update waiting')]} />
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {empty !== undefined && (
+          <tr>
+            <Td colSpan={columnCount(cols)} className="py-4 text-center text-muted">
+              No host matches “{empty}”.
+            </Td>
+          </tr>
+        )}
+        {rows.map(row => (
+          <HostTableRow
+            key={row.name}
+            row={row}
+            cols={cols}
+            selected={selected.has(row.name)}
+            open={openHost === row.name}
+            onSelect={() => {
+              onSelect(row.name);
+            }}
+            onOpen={() => {
+              onOpen(row.name);
+            }}
+          />
+        ))}
+      </tbody>
+    </Table>
+  );
+}
+
 function HostTableRow({
   row,
-  priv,
-  details,
+  cols,
   selected,
   open,
   onSelect,
   onOpen,
 }: {
   row: HostRow;
-  priv: boolean;
-  details: boolean;
+  cols: HostColumns;
   selected: boolean;
   open: boolean;
   onSelect: () => void;
   onOpen: () => void;
 }) {
   const s = row.summary;
+  const { priv } = cols;
 
   return (
     <tr
@@ -459,7 +655,8 @@ function HostTableRow({
                 </Badge>
               ))}
           {/* The clients are named in their columns; an owner of another container is named here. */}
-          {s &&
+          {cols.teams &&
+            s &&
             hostOwners(s)
               .filter(owner => owner !== row.elClient && owner !== row.clClient)
               .map(owner => (
@@ -469,36 +666,40 @@ function HostTableRow({
               ))}
         </span>
       </Td>
-      <Td tight>
-        {row.elClient ? (
-          <span title="Execution client">
-            <ClientBadge name={row.elClient} />
-          </span>
-        ) : (
-          <Dash />
-        )}
-      </Td>
-      <Td>
-        <Image image={row.el} />
-      </Td>
-      <Td>
-        <Digest value={row.el?.digest} />
-      </Td>
-      <Td tight>
-        {row.clClient ? (
-          <span title="Consensus client">
-            <ClientBadge name={row.clClient} />
-          </span>
-        ) : (
-          <Dash />
-        )}
-      </Td>
-      <Td>
-        <Image image={row.cl} />
-      </Td>
-      <Td>
-        <Digest value={row.cl?.digest} />
-      </Td>
+      {cols.node && (
+        <>
+          <Td tight>
+            {row.elClient ? (
+              <span title="Execution client">
+                <ClientBadge name={row.elClient} />
+              </span>
+            ) : (
+              <Dash />
+            )}
+          </Td>
+          <Td>
+            <Image image={row.el} />
+          </Td>
+          <Td>
+            <Digest value={row.el?.digest} />
+          </Td>
+          <Td tight>
+            {row.clClient ? (
+              <span title="Consensus client">
+                <ClientBadge name={row.clClient} />
+              </span>
+            ) : (
+              <Dash />
+            )}
+          </Td>
+          <Td>
+            <Image image={row.cl} />
+          </Td>
+          <Td>
+            <Digest value={row.cl?.digest} />
+          </Td>
+        </>
+      )}
       {!priv && (
         <Td>
           {row.updatePending ? (
@@ -510,7 +711,7 @@ function HostTableRow({
           )}
         </Td>
       )}
-      {priv && (s ? <PrivateCells row={row} summary={s} details={details} /> : <MissingCells details={details} />)}
+      {priv && (s ? <PrivateCells row={row} summary={s} cols={cols} /> : <MissingCells cols={cols} />)}
     </tr>
   );
 }
@@ -533,27 +734,20 @@ function Uptime({ host }: { host: HostListing }) {
   );
 }
 
-function MissingCells({ details }: { details: boolean }) {
+function MissingCells({ cols }: { cols: HostColumns }) {
   return (
-    <Td colSpan={details ? 9 : 4} className="text-faint">
+    <Td colSpan={privateColumns(cols)} className="text-faint">
       no details yet
     </Td>
   );
 }
 
-function PrivateCells({
-  row,
-  summary: s,
-  details,
-}: {
-  row: HostRow;
-  summary: HostListing;
-  /** details: the login reads the system of the hosts (details). */
-  details: boolean;
-}) {
+function PrivateCells({ row, summary: s, cols }: { row: HostRow; summary: HostListing; cols: HostColumns }) {
+  const { details, node } = cols;
   const share = attestingShare(s);
   const state = hostState(row);
   const needs = list(s.needs);
+  const failing = list(s.checksFailing);
   const kernelBehind = s.os.newestKernel !== '' && s.os.newestKernel !== s.os.runningKernel;
 
   return (
@@ -581,6 +775,17 @@ function PrivateCells({
               local hold
             </Badge>
           )}
+          {/* Without the Busy and Checks columns. */}
+          {node && s.plan.busy && (
+            <Badge tone="info" title={`Busy: ${s.plan.busy}`}>
+              busy
+            </Badge>
+          )}
+          {node && failing.length > 0 && (
+            <Badge tone="danger" title={`Failing checks: ${failing.join(', ')}`}>
+              {plural(failing.length, 'check')} failing
+            </Badge>
+          )}
         </span>
       </Td>
       <Td>
@@ -593,36 +798,66 @@ function PrivateCells({
           <span className="block w-56 text-faint 2xl:w-80">–</span>
         )}
       </Td>
-      <Td>
-        {s.plan.weight === 0 ? (
-          <span className="text-faint" title="No validators">
-            –
-          </span>
-        ) : share === undefined ? (
-          <span className="text-muted" title="No liveness data yet">
-            ? <span className="text-faint">of {s.plan.weight}</span>
-          </span>
-        ) : (
-          <span
-            className="flex items-center gap-2 tabular-nums"
-            title={`${s.plan.live} of ${s.plan.weight} validators attested in the last complete epoch`}
-          >
-            <span
-              aria-hidden="true"
-              className={cx(
-                'size-2 rounded-full',
-                share >= 0.9 ? 'bg-success' : share > 0 ? 'bg-warning' : 'bg-danger-solid'
-              )}
-            />
-            <span className={cx('min-w-11', share < 0.9 && 'font-medium', share === 0 && 'text-danger')}>
-              {formatPercent(share * 100)}
-            </span>
-            <span className="hidden min-w-12 text-faint 2xl:inline">
-              {s.plan.live}/{s.plan.weight}
-            </span>
-          </span>
-        )}
-      </Td>
+      {node ? (
+        cols.attesting && (
+          <Td>
+            {s.plan.weight === 0 ? (
+              <span className="text-faint" title="No validators">
+                –
+              </span>
+            ) : share === undefined ? (
+              <span className="text-muted" title="No liveness data yet">
+                ? <span className="text-faint">of {s.plan.weight}</span>
+              </span>
+            ) : (
+              <span
+                className="flex items-center gap-2 tabular-nums"
+                title={`${s.plan.live} of ${s.plan.weight} validators attested in the last complete epoch`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cx(
+                    'size-2 rounded-full',
+                    share >= 0.9 ? 'bg-success' : share > 0 ? 'bg-warning' : 'bg-danger-solid'
+                  )}
+                />
+                <span className={cx('min-w-11', share < 0.9 && 'font-medium', share === 0 && 'text-danger')}>
+                  {formatPercent(share * 100)}
+                </span>
+                <span className="hidden min-w-12 text-faint 2xl:inline">
+                  {s.plan.live}/{s.plan.weight}
+                </span>
+              </span>
+            )}
+          </Td>
+        )
+      ) : (
+        <>
+          <Td>
+            {s.plan.busy ? (
+              <span className="block max-w-56 truncate text-muted" title={s.plan.busy}>
+                {s.plan.busy}
+              </span>
+            ) : (
+              <Dash />
+            )}
+          </Td>
+          <Td>
+            {!s.checksTotal ? (
+              <Dash />
+            ) : failing.length === 0 ? (
+              <span className="text-success">{s.checksTotal} ok</span>
+            ) : (
+              <span
+                className="block max-w-56 truncate font-medium text-danger"
+                title={`${failing.length} of ${s.checksTotal} failing: ${failing.join(', ')}`}
+              >
+                {failing.join(', ')}
+              </span>
+            )}
+          </Td>
+        </>
+      )}
       {details && (
         <>
           <Td>

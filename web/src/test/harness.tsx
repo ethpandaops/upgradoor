@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { vi } from 'vitest';
 
 import { ApiClient, type FetchFn } from '../api/client';
+import type { Modules } from '../api/types';
 import { AppContext } from '../appContext';
 import { AuthStore } from '../auth/authStore';
 import { LiveProvider } from '../components/Live';
@@ -93,14 +94,18 @@ export async function createHarness(
   };
 }
 
-/** renderWithApp renders below the app context of a harness. */
-export function renderWithApp(ui: ReactNode, h: Harness): RenderResult {
+/** renderWithApp renders below the app context of a harness, with the controller modules given (all on by default). */
+export function renderWithApp(
+  ui: ReactNode,
+  h: Harness,
+  modules: Modules = { network: true, teams: true }
+): RenderResult {
   const config = {
     network: 'mock-devnet-0',
     version: 'test',
     authProviderUrl: h.auth.getState().enabled ? MOCK_AUTH_URL : '',
     authService: MOCK_AUTH_SERVICE,
-    modules: { network: true, teams: true },
+    modules,
   };
   return render(
     <AppContext value={{ api: h.api, auth: h.auth, config }}>
@@ -113,5 +118,5 @@ export function renderWithApp(ui: ReactNode, h: Harness): RenderResult {
 
 /** PRIMARY is the query of the primary button of an action dialog: it names what the action does. */
 export const PRIMARY = {
-  name: /^(Confirm|Roll|Reboot|Hold|Unhold|Forget|Pause|Resume|Abort|Skip|Retry|End the lease|Set the policy|Override image|Override flags|Clear|Approve|Approve now|Arm now|Roll despite network state)$/,
+  name: /^(Confirm|Roll|Reboot|Hold|Unhold|Forget|Pause|Resume|Abort|Skip|Retry|End the lease|Set the policy|Override image|Override flags|Clear|Approve|Approve now|Arm now|Roll despite network state|Roll outside the window)$/,
 };

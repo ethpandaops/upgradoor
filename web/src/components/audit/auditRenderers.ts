@@ -83,6 +83,7 @@ const REJECTED = F('rejected', 'Refused', 'map');
 const FORCE = F('force', 'Forced', 'yes');
 const IGNORE_GATE = F('ignoreGate', 'Passes a closed gate', 'yes');
 const IGNORE_BUDGET = F('ignoreBudget', 'Ignores the budget', 'yes');
+const IGNORE_WINDOW = F('ignoreWindow', 'Passes a closed grant window', 'yes');
 const READINESS = F('readiness', 'Readiness');
 const ERROR = F('error', 'Error');
 const KEY = F('key', 'Key', 'mono');
@@ -106,17 +107,23 @@ const warned = (): Tone => 'warning';
 // ------------------------------------------------------------------ registry
 
 /**
- * auditRenderers builds the registry; settingsLabels names the settings (it
- * comes from the settings layout, which this file does not import, so the
- * registry stays cheap to test).
+ * auditRenderers builds the registry; settingsLabels names the settings, and
+ * groupLabels those of a host group where they read differently (they come
+ * from the settings layout, which this file does not import, so the registry
+ * stays cheap to test).
  */
-export function auditRenderers(settingsLabels: ReadonlyMap<string, string> = new Map()): Record<string, AuditRenderer> {
+export function auditRenderers(
+  settingsLabels: ReadonlyMap<string, string> = new Map(),
+  groupLabels: ReadonlyMap<string, string> = settingsLabels
+): Record<string, AuditRenderer> {
   const settingsChange = settingsLabel(settingsLabels);
-  const settingsSummary = (e: AuditEntry) => {
-    const keys = [...new Set(changed(e).map(k => settingsChange(k.split('.')[0] ?? k)))];
+  const groupChange = settingsLabel(groupLabels);
+  const summaryBy = (label: (key: string) => string) => (e: AuditEntry) => {
+    const keys = [...new Set(changed(e).map(k => label(k.split('.')[0] ?? k)))];
     const what = keys.length === 0 ? undefined : keys.length <= 3 ? keys.join(', ') : plural(keys.length, 'setting');
     return [what, reason(e)].filter(Boolean).join(' · ') || undefined;
   };
+  const settingsSummary = summaryBy(settingsChange);
 
   const rollout = (title: string, tone?: () => Tone): AuditRenderer => ({
     title: () => title,
@@ -137,6 +144,7 @@ export function auditRenderers(settingsLabels: ReadonlyMap<string, string> = new
       FORCE,
       IGNORE_BUDGET,
       IGNORE_GATE,
+      IGNORE_WINDOW,
     ],
   });
 
@@ -233,6 +241,7 @@ export function auditRenderers(settingsLabels: ReadonlyMap<string, string> = new
         REASON,
         F('pauseAfterCanary', 'Pauses after the canary', 'yes'),
         IGNORE_GATE,
+        IGNORE_WINDOW,
         REJECTED,
         F('basis', 'Basis', 'map'),
       ],
@@ -330,9 +339,9 @@ export function auditRenderers(settingsLabels: ReadonlyMap<string, string> = new
     'hostgroup.settings.update': {
       // The target is hostgroup:<name>.
       title: e => `Changed the settings of group ${(e.target ?? '').replace(/^hostgroup:/, '')}`,
-      summary: settingsSummary,
+      summary: summaryBy(groupChange),
       fields: [REASON],
-      changeLabel: settingsChange,
+      changeLabel: groupChange,
     },
     'sources.validator-ranges.refresh': {
       title: () => 'Refreshed the validator ranges',

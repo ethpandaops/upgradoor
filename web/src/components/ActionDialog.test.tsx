@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ActionResult } from '../api/types';
+import type { ActionResult, HostGroupRow } from '../api/types';
 import { buildHoldRequest, buildRolloutHostsRequest, buildScopeRequest } from '../lib/actionRequests';
 import { createHarness, renderWithApp, type Harness, PRIMARY } from '../test/harness';
 import { offlineIntent } from '../lib/intents';
@@ -52,6 +52,7 @@ describe('ActionDialog: roll', () => {
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       reason: '',
     });
     expect(onDone.mock.calls[0]?.[0].hosts).toEqual(['lighthouse-geth-3', 'lighthouse-geth-4']);
@@ -83,6 +84,7 @@ describe('ActionDialog: roll', () => {
       force: true,
       ignoreBudget: true,
       ignoreGate: false,
+      ignoreWindow: false,
       reason: 'hotfix for the sync bug',
     });
   });
@@ -117,6 +119,7 @@ describe('ActionDialog: roll', () => {
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       reason: '',
     });
   });
@@ -140,6 +143,7 @@ describe('ActionDialog: roll', () => {
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       reason: '',
     });
   });
@@ -171,6 +175,72 @@ describe('ActionDialog: despite the network state', () => {
   });
 });
 
+describe('ActionDialog: host groups', () => {
+  /** closeWindow makes the stream show the grant window of sync-test-ci closed. */
+  function closeWindow(h: Harness) {
+    const mock = h.controller as unknown as { hostGroupRows: () => HostGroupRow[] };
+    const rows = mock.hostGroupRows.bind(h.controller);
+    vi.spyOn(mock, 'hostGroupRows').mockImplementation(() =>
+      rows().map(r =>
+        r.name === 'sync-test-ci'
+          ? {
+              ...r,
+              windowOpen: false,
+              windowNext: '2099-01-03T02:00:00Z',
+              effective: {
+                ...r.effective,
+                grantWindow: { spans: [{ days: ['sat'], start: '02:00', duration: '4h' }] },
+              },
+            }
+          : r
+      )
+    );
+  }
+
+  it('offers to pass the closed grant window of the hosts group, and sends ignoreWindow', async () => {
+    const h = await createHarness({ mode: 'auth', loggedIn: true, fleet: 'groups' });
+    closeWindow(h);
+    const onDone = vi.fn<(r: ActionResult) => void>();
+    const user = userEvent.setup();
+    const intent: ActionIntent = { kind: 'roll', hosts: ['tooling-1'], all: false, containerChoices: [] };
+    renderWithApp(<ActionDialog intent={intent} onClose={vi.fn()} onDone={onDone} />, h);
+
+    const window = await screen.findByRole('checkbox', { name: /^Roll outside the grant window/ });
+    expect(window.closest('label')).toHaveTextContent('The grant window of the group sync-test-ci is closed; it opens');
+    await user.click(window);
+    expect(screen.getByRole('dialog')).toHaveTextContent("pass their host group's closed grant window");
+    await user.click(screen.getByRole('button', PRIMARY));
+    await waitFor(() => {
+      expect(onDone).toHaveBeenCalledTimes(1);
+    });
+    expect(posted(h).body).toMatchObject({ hosts: ['tooling-1'], ignoreWindow: true });
+  });
+
+  it('does not offer it for hosts whose group window is open', async () => {
+    const h = await createHarness({ mode: 'auth', loggedIn: true, fleet: 'groups' });
+    closeWindow(h);
+    const intent: ActionIntent = { kind: 'reboot', hosts: ['teku-besu-1'], all: false };
+    renderWithApp(<ActionDialog intent={intent} onClose={vi.fn()} onDone={vi.fn()} />, h);
+    await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(screen.getByRole('button', PRIMARY)).toBeEnabled();
+    });
+    expect(screen.queryByRole('checkbox', { name: /grant window/ })).not.toBeInTheDocument();
+  });
+
+  it('refuses hosts of several groups before sending', async () => {
+    const h = await createHarness({ mode: 'auth', loggedIn: true, fleet: 'groups' });
+    const intent: ActionIntent = { kind: 'reboot', hosts: ['teku-besu-1', 'tooling-1'], all: false };
+    renderWithApp(<ActionDialog intent={intent} onClose={vi.fn()} onDone={vi.fn()} />, h);
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(dialog).toHaveTextContent('the hosts are in several host groups (default, sync-test-ci)');
+    });
+    expect(within(dialog).getByRole('button', PRIMARY)).toBeDisabled();
+  });
+});
+
 describe('ActionDialog: reboot', () => {
   it('sends scheduler.RebootRequest without a containers field', async () => {
     const { h, user, onDone, dialog } = await open({
@@ -195,6 +265,7 @@ describe('ActionDialog: reboot', () => {
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       reason: 'kernel 6.12.57',
     });
   });

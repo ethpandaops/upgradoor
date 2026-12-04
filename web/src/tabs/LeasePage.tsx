@@ -19,13 +19,13 @@ const TERMINAL = new Set(['released', 'failed', 'expired', 'cancelled']);
 
 const PHASE_TEXT: Record<Phase, string> = {
   pulling: 'pulling the new images; nothing is stopped yet',
-  draining: 'stopping the containers ahead of the reboot',
+  draining: 'running the drain hook and stopping the containers ahead of a reboot',
   applying: 'upgrading packages and recreating containers',
   action: 'running a host action',
   rebooting: 'rebooting the host',
   starting: 'containers are starting',
   verifying: 'containers must stay up and answer their probes',
-  restoring: 'the host is put back to work',
+  restoring: 'running the restore hook',
   done: 'the agent finished its work',
   failed: 'the agent reported a failure',
 };

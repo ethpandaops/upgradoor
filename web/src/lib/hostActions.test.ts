@@ -29,6 +29,9 @@ describe('actionBasis', () => {
     expect(actionBasis(login(['bogus']), info({ feature: 'bogus' }))).toBe('');
     expect(actionBasis(login([], ['prysm']), info({ teams: ['lighthouse'] }))).toBe('');
     expect(actionBasis(login([]), info({}))).toBe('');
+
+    // Without the teams module a team allows nothing.
+    expect(actionBasis({ ...login([], ['lighthouse']), noTeams: true }, info({ teams: ['lighthouse'] }))).toBe('');
   });
 });
 

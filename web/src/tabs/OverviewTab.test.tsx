@@ -330,6 +330,45 @@ describe('OverviewTab, logged in', () => {
   });
 });
 
+describe('OverviewTab, modules and host groups', () => {
+  it('shows no gate, participation or slots without a network, and does not wait for the gate', async () => {
+    const h = await createHarness({ mode: 'open' });
+    h.controller.setGateFailing(true);
+    renderWithApp(<OverviewTab onOpenTab={noTab} />, h, { network: false, teams: true });
+
+    expect(await screen.findByRole('region', { name: 'Hosts' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Updates pending' })).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Scheduler' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Network gate' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Participation' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Participation and outages' })).not.toBeInTheDocument();
+    const attention = await screen.findByRole('region', { name: 'Needs attention' });
+    expect(attention).not.toHaveTextContent(/network gate|closed gate/);
+    expect(h.calls.some(c => c.path.includes('slots'))).toBe(false);
+  });
+
+  it('lists the host groups and names the budget tile after the default group', async () => {
+    const h = await createHarness({ mode: 'open', fleet: 'groups' });
+    renderWithApp(<OverviewTab onOpenTab={noTab} />, h);
+
+    const card = await screen.findByRole('region', { name: 'Host groups' });
+    const row = async (name: string) => (await within(card).findByText(name)).closest('tr') as HTMLElement;
+    expect(await row('mock-devnet-0')).toBeInTheDocument();
+    // Group, hosts, needs, busy, leased against the limit, state.
+    expect(await row('sync-test-ci')).toHaveTextContent(/^sync-test-ci1\d1\d \/ 1/);
+    expect(await row('benchmark-ci')).toHaveTextContent(/^benchmark-ci0000 \/ 0window closed/);
+    expect(screen.getByRole('region', { name: 'Outage budget · mock-devnet-0' })).toBeInTheDocument();
+  });
+
+  it('shows no host groups and the plain budget tile on a devnet', async () => {
+    const h = await createHarness({ mode: 'open' });
+    renderWithApp(<OverviewTab onOpenTab={noTab} />, h);
+
+    expect(await screen.findByRole('region', { name: 'Outage budget' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Host groups' })).not.toBeInTheDocument();
+  });
+});
+
 describe('OverviewTab, what happened in a span of the graph', () => {
   it('opens a block: who was off, the lease and what the rollout moves the containers to', async () => {
     const user = userEvent.setup();

@@ -477,3 +477,116 @@ describe('HostsTab, host actions on the selection', () => {
     });
   });
 });
+
+describe('HostsTab, host groups', () => {
+  const GENERIC_COLUMNS = [
+    'Host',
+    'State',
+    'Reason',
+    'Busy',
+    'Checks',
+    'CPU',
+    'Memory',
+    'Kernel',
+    'Uptime',
+    'Updates',
+    'Seen',
+  ];
+
+  async function renderGroups() {
+    const h = await createHarness({ mode: 'open', fleet: 'groups' });
+    const rpc = h.controller.data.hosts.get('rpc-1');
+    if (rpc) {
+      rpc.busy = [{ name: 'snapshot', busy: true, reason: 'snapshot due', scope: 'host' }];
+      rpc.checks = [{ name: 'sync', healthy: false, error: 'behind' }];
+    }
+    renderWithApp(<HostsTab />, h);
+    const ci = await screen.findByRole('table', { name: 'Hosts of sync-test-ci' });
+    const devnet = screen.getByRole('table', { name: 'Hosts of mock-devnet-0' });
+    await within(devnet).findByRole('columnheader', { name: /Kernel/ });
+    return { h, ci, devnet };
+  }
+
+  it('has a section per group with hosts, the default group first, each with its column set', async () => {
+    const { ci, devnet } = await renderGroups();
+
+    expect(screen.getAllByRole('region').map(r => r.getAttribute('aria-label'))).toEqual([
+      'Host group mock-devnet-0',
+      'Host group sync-test-ci',
+    ]);
+    expect(columnNames(devnet)).toEqual([...PUBLIC_COLUMNS, ...PRIVATE_COLUMNS]);
+    expect(columnNames(ci)).toEqual(GENERIC_COLUMNS);
+
+    const runner = rowOf(ci, 'tooling-1');
+    expect(runner).toHaveTextContent('ci-job: job 4711 running');
+    expect(within(runner).getByTitle('1 of 2 failing: disk')).toHaveTextContent(/^disk$/);
+
+    // A node group shows busy and failing checks as badges in the State cell.
+    const rpc = rowOf(devnet, 'rpc-1');
+    expect(within(rpc).getByText('busy')).toHaveAttribute('title', 'Busy: snapshot: snapshot due');
+    expect(within(rpc).getByText('1 check failing')).toHaveAttribute('title', 'Failing checks: sync');
+
+    const header = screen.getByRole('region', { name: 'Host group sync-test-ci' });
+    expect(within(header).getByRole('button', { name: 'sync-test-ci' })).toHaveAttribute('aria-expanded', 'true');
+    expect(header).toHaveTextContent('1 host');
+    expect(within(header).getByText('image: auto')).toBeInTheDocument();
+    expect(within(header).getByText(/^packages: inherit · (auto|manual)$/)).toBeInTheDocument();
+    expect(within(header).getByText('50% at once')).toBeInTheDocument();
+    expect(within(header).getByText('canary off')).toBeInTheDocument();
+    // The default group is the global settings: nothing is inherited.
+    expect(screen.getByRole('region', { name: 'Host group mock-devnet-0' })).not.toHaveTextContent('inherit');
+  });
+
+  it('filters and folds sections, selects per section, and steps the drawer across sections', async () => {
+    const user = userEvent.setup();
+    await renderGroups();
+    const filter = screen.getByRole('searchbox', { name: 'Filter hosts' });
+
+    await user.type(filter, 'sync-test');
+    expect(screen.getAllByRole('region').map(r => r.getAttribute('aria-label'))).toEqual(['Host group sync-test-ci']);
+    await user.clear(filter);
+    await user.type(filter, 'no-such-host');
+    expect(screen.queryAllByRole('region')).toHaveLength(0);
+    expect(screen.getByText(/No host matches/)).toBeInTheDocument();
+    await user.clear(filter);
+
+    const bulk = screen.getByRole('group', { name: 'Actions on the selected hosts' });
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Select all hosts of sync-test-ci the filter shows, on every page' })
+    );
+    expect(bulk).toHaveTextContent('1 host selected');
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts the filter shows, on every page' }));
+    expect(bulk).toHaveTextContent('24 hosts selected');
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Select all hosts of mock-devnet-0 the filter shows, on every page' })
+    );
+    expect(bulk).toHaveTextContent('1 host selected');
+
+    // The drawer steps from the last host of one section to the first of the next.
+    // Sections that come back are new tables.
+    const devnet = screen.getByRole('table', { name: 'Hosts of mock-devnet-0' });
+    await user.click(within(devnet).getByRole('button', { name: 'Open teku-reth-1' }));
+    await screen.findByRole('complementary', { name: 'Host teku-reth-1' });
+    await user.keyboard('{ArrowDown}');
+    expect(await screen.findByRole('complementary', { name: 'Host tooling-1' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // A folded section keeps its header and leaves the drawer's order.
+    const fold = screen.getByRole('button', { name: 'mock-devnet-0' });
+    await user.click(fold);
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('table', { name: 'Hosts of mock-devnet-0' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Open tooling-1' }));
+    await screen.findByRole('complementary', { name: 'Host tooling-1' });
+    await user.keyboard('{ArrowUp}');
+    expect(screen.getByRole('complementary', { name: 'Host tooling-1' })).toBeInTheDocument();
+  });
+
+  it('has no section chrome with the default group alone', async () => {
+    const h = await createHarness({ mode: 'open' });
+    renderWithApp(<HostsTab />, h);
+    await screen.findByRole('table', { name: 'Hosts' });
+
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+  });
+});

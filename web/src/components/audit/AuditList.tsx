@@ -20,7 +20,10 @@ import {
   type ValueKind,
 } from './auditRenderers';
 
-const RENDERERS = auditRenderers(new Map(FIELDS.map(f => [f.key as string, f.label])));
+const RENDERERS = auditRenderers(
+  new Map(FIELDS.map(f => [f.key as string, f.label])),
+  new Map(FIELDS.map(f => [f.key as string, f.layer?.label ?? f.label]))
+);
 
 export function rendererOf(action: string): AuditRenderer {
   return RENDERERS[action] ?? FALLBACK;
