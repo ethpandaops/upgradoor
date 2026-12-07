@@ -73,6 +73,30 @@ func TestApplyFlags(t *testing.T) {
 	assert.Empty(t, applyFlags(nil, nil, []string{"--a"}))
 }
 
+func TestApplyFlagsIsIdempotent(t *testing.T) {
+	for _, tt := range []struct {
+		command, add, remove []string
+		want                 string
+	}{
+		{
+			command: []string{"geth"}, add: []string{"--verbosity 5", "--http"}, remove: []string{"--verbosity"},
+			want: "geth --verbosity 5 --http",
+		},
+		{add: []string{"--a x"}, remove: []string{"x"}, want: "--a x"},
+		{
+			command: []string{"--verbosity", "5", "--http"}, add: []string{"--verbosity 5"},
+			remove: []string{"--verbosity"}, want: "--verbosity 5 --http",
+		},
+		{command: []string{"--n", "--m=1", "v"}, remove: []string{"--n v", "--m=1"}, want: ""},
+		{command: []string{"--n", "--n", "v", "v"}, remove: []string{"--n v"}, want: ""},
+		{command: []string{"--n", "x"}, add: []string{"x"}, remove: []string{"--n"}, want: "x"},
+	} {
+		once := applyFlags(tt.command, tt.add, tt.remove)
+		assert.Equal(t, tt.want, strings.Join(once, " "), "%q add %q remove %q", tt.command, tt.add, tt.remove)
+		assert.Equal(t, once, applyFlags(once, tt.add, tt.remove), "applying twice changes nothing")
+	}
+}
+
 func TestValidateFlags(t *testing.T) {
 	require.NoError(t, validateFlags([]string{"--a=b", "--c d", "-v"}, []string{"--e"}))
 
