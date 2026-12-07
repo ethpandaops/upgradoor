@@ -608,9 +608,53 @@ func TestScalar(t *testing.T) {
 		"'quoted'":           `"'quoted'"`,
 		"{a}":                `"{a}"`,
 		"x\ny":               `"x\ny"`,
+		"x\u2028y":           `"x\u2028y"`,
+		"x\u2029y":           `"x\u2029y"`,
+		"a\u0085b":           `"a\u0085b"`,
+		"a\u007fb":           `"a\u007fb"`,
+		"\u0080":             `"\u0080"`,
+		"a\ufffeb":           `"a\ufffeb"`,
+		"\uffff":             `"\uffff"`,
+		"a\ufeffb":           `"a\ufeffb"`,
+		"\ttab":              `"\ttab"`,
+		"ünïcödé 🚀":          "ünïcödé 🚀",
 	} {
 		assert.Equal(t, want, scalar(in), in)
 		assert.Equal(t, in, yamlString(t, scalar(in)), in)
+	}
+}
+
+// Every argument and text validation takes is written and read back; the
+// comment lines (history, default command) stay comments.
+func TestEveryValidTextIsWritten(t *testing.T) {
+	odd := []string{"\u007f", "\u0085", "\u0080\u009f", "\u2028", "\u2029", "\ufffe", "\uffff", "\ufeff"}
+
+	for _, c := range odd {
+		t.Run(fmt.Sprintf("%U", []rune(c)[0]), func(t *testing.T) {
+			tf := newTestFiles(t)
+			deployed := plan.Deployed{Image: "a/b:c", Command: []string{"--x", "a" + c + "  b: c"}, HasCommand: true}
+			require.NoError(t, deployed.Validate())
+
+			_, err := tf.Layout(map[string]plan.Deployed{"geth": deployed}, nil)
+			require.NoError(t, err)
+
+			entry := &plan.Entry{
+				Command: []string{"--graffiti", "a" + c + "b", c}, HasCommand: true, By: "sam" + c + "x", Reason: "r" + c + "s",
+			}
+			require.NoError(t, entry.Validate())
+			require.NoError(t, tf.set("geth", entry, "sam"+c+"  beacon: {}"))
+
+			_, err = tf.Layout(map[string]plan.Deployed{"geth": deployed}, nil)
+			require.NoError(t, err)
+
+			files := tf.Load()
+			require.True(t, files.Known, files.Err)
+			assert.Equal(t, entry.Command, files.Entries["geth"].Command)
+			assert.Equal(t, plan.Line(entry.By), files.Entries["geth"].By)
+			assert.Equal(t, plan.Line(entry.Reason), files.Entries["geth"].Reason)
+			assert.Len(t, files.Entries, 1)
+			assert.NotContains(t, tf.read(t), "\ufeff")
+		})
 	}
 }
 
