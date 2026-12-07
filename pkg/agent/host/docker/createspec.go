@@ -98,6 +98,30 @@ func (s *createSpec) apply(change *Change) {
 	s.Config.Labels = labels
 }
 
+// emptyCommand makes an empty Command of change mean no arguments after the
+// entrypoint on img, the replacement's image: the daemon fills an empty
+// command from the image unless an entrypoint is given, so the one that
+// applies is given. Without an entrypoint nothing would be left to run.
+func (s *createSpec) emptyCommand(change *Change, img *dockerspec.DockerOCIImageConfig) error {
+	if !change.SetCommand || len(change.Command) > 0 {
+		return nil
+	}
+
+	entrypoint := s.Config.Entrypoint
+	if len(entrypoint) == 0 && img != nil {
+		entrypoint = img.Entrypoint
+	}
+
+	if len(entrypoint) == 0 || slices.Equal(entrypoint, []string{""}) {
+		return errors.New("an empty command leaves nothing to run: the container has no entrypoint " +
+			"(Docker would run the image's default command instead)")
+	}
+
+	s.Config.Entrypoint = slices.Clone(entrypoint)
+
+	return nil
+}
+
 // hasLinks reports whether the container has legacy or per-network links.
 func hasLinks(old *container.InspectResponse) bool {
 	if len(old.HostConfig.Links) > 0 {
