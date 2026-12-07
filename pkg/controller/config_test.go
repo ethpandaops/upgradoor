@@ -129,7 +129,7 @@ func TestLoadConfigStrict(t *testing.T) {
 
 	for _, set := range []string{
 		"nokey", "=1", "listen=:9090", "auth.provider=x", "auth=x", "server.listen.x=1", "settingDefaults.a.b=1",
-		"deployWindow=30", "agents.allowInsecureHttp=maybe", "modules=x", "modules.teams=maybe", "fleet.nam=x",
+		"deployWindow=30", "agents.allowInsecureHttp=maybe", "modules=x", "modules.teams=maybe", "fleet.label=x",
 	} {
 		_, err := LoadConfig("", []string{set})
 		require.Error(t, err, set)
