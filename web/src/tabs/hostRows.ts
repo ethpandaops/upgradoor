@@ -5,6 +5,7 @@ import {
   list,
   type ContainerListing,
   type ContainerKind,
+  type HostGroupRow,
   type HostListing,
   type PublicHost,
   type PublicImageRef,
@@ -157,6 +158,7 @@ export function matchesFilter(row: HostRow, filter: string): boolean {
 
   const haystack = [
     row.name,
+    row.summary?.group,
     row.el?.image,
     row.el?.digest,
     row.cl?.image,
@@ -188,7 +190,10 @@ export type SortKey =
   | 'lastSeen'
   | 'slot'
   | 'cpu'
-  | 'memory';
+  | 'memory'
+  | 'disk'
+  | 'busy'
+  | 'checks';
 
 /** attestingShare is live / weight, or undefined without validators or data. */
 export function attestingShare(s: HostListing | undefined): number | undefined {
@@ -221,7 +226,12 @@ function sortValue(row: HostRow, key: SortKey): string | number | undefined {
       return s?.plan.slot;
     case 'cpu':
     case 'memory':
+    case 'disk':
       return s?.usage?.[key];
+    case 'busy':
+      return s?.plan.busy;
+    case 'checks':
+      return s?.checksTotal ? list(s.checksFailing).length : undefined;
   }
 }
 
@@ -244,6 +254,55 @@ export function sortHostRows(rows: readonly HostRow[], key: SortKey, direction: 
 
     return cmp !== 0 ? sign * cmp : collator.compare(a.name, b.name);
   });
+}
+
+/** groupOf is the row's host group; "" is the default one, and every host without a login. */
+export function groupOf(row: HostRow): string {
+  return row.summary?.group ?? '';
+}
+
+/** HostSection is one host group's rows, in the order they came. */
+export interface HostSection {
+  name: string;
+  rows: HostRow[];
+  /** info is the group's row of the stream; absent until the stream has it. */
+  info?: HostGroupRow;
+}
+
+/** groupHostRows splits rows by host group: the default group first, then by name. Groups without rows are left out. */
+export function groupHostRows(rows: readonly HostRow[], groups: readonly HostGroupRow[]): HostSection[] {
+  const byName = new Map<string, HostRow[]>();
+  for (const row of rows) {
+    const group = groupOf(row);
+    const bucket = byName.get(group);
+    if (bucket) bucket.push(row);
+    else byName.set(group, [row]);
+  }
+  const info = new Map(groups.map(g => [g.name, g]));
+
+  return [...byName.keys()]
+    .sort((a, b) => (a === '' ? -1 : b === '' ? 1 : collator.compare(a, b)))
+    .map(name => ({ name, rows: byName.get(name) ?? [], info: info.get(name) }));
+}
+
+/**
+ * hostGroupStats counts the hosts per group and names the groups with a host
+ * that runs an EL or CL (their table has the client columns); grouped is set
+ * when a host is in another group than the default one.
+ */
+export function hostGroupStats(rows: readonly HostRow[]): {
+  totals: Map<string, number>;
+  nodes: Set<string>;
+  grouped: boolean;
+} {
+  const totals = new Map<string, number>();
+  const nodes = new Set<string>();
+  for (const row of rows) {
+    const group = groupOf(row);
+    totals.set(group, (totals.get(group) ?? 0) + 1);
+    if (row.el || row.cl) nodes.add(group);
+  }
+  return { totals, nodes, grouped: [...totals.keys()].some(g => g !== '') };
 }
 
 /** hostOwners lists the teams of the managed containers of the host, sorted. */

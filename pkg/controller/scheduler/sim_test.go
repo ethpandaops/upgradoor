@@ -65,12 +65,16 @@ var simReasons = regexp.MustCompile(`^(held( by .+)?|hold requested, waiting for
 	`waiting for approval \(policy manual\)|rollout halted: .+|` +
 	`verb not allowed by the agent|waiting to pull its image again after a failed pull|network gate: .+|after .+|` +
 	`validators down: [0-9.]+% now, [0-9.]+% with this host, limit [0-9.]+%|` +
-	`hosts at once: \d+ of \d+ busy|independent hosts at once: \d+ of \d+ busy|image pulls at once: \d+ of \d+)$`)
+	`hosts at once: \d+ of \d+ busy|independent hosts at once: \d+ of \d+ busy|image pulls at once: \d+ of \d+|` +
+	`paused \(group \S+\)|busy: .+|outside window(, opens \S+)?)$`)
 
 // sim is one simulation run.
 type sim struct {
-	seed  uint64
-	rng   *rand.Rand
+	seed uint64
+	rng  *rand.Rand
+	// hgRng draws the host group events, so that the other draws keep their
+	// histories.
+	hgRng *rand.Rand
 	world *simWorld
 	store *fakeStore
 	svc   *service
@@ -144,6 +148,10 @@ func (s *sim) count() {
 		if r.Kind == fleet.RolloutGroup && r.ContainerKind == "" && r.State == fleet.RolloutCompleted {
 			s.stats["completed unlabelled rollouts"]++
 		}
+
+		if r.HostGroup != "" && r.State == fleet.RolloutCompleted {
+			s.stats["completed rollouts of named host groups"]++
+		}
 	}
 
 	for _, l := range leases {
@@ -195,6 +203,7 @@ func newSim(seed uint64) (*sim, error) {
 	s := &sim{
 		seed:      seed,
 		rng:       rng,
+		hgRng:     rand.New(rand.NewPCG(seed, 0x6709)),
 		world:     newSimWorld(rng, start),
 		store:     newFakeStore(),
 		oracle:    newOracle(),
@@ -228,6 +237,7 @@ func newSim(seed uint64) (*sim, error) {
 		PolicyPackages:          policy(),
 		PolicyReboot:            policy(),
 		LookupInterval:          fleet.Duration(5 * time.Minute),
+		Canary:                  true,
 	}
 
 	// From the seed, not from the random stream, so that the other seeds keep
@@ -262,6 +272,20 @@ func newSim(seed uint64) (*sim, error) {
 		return nil, fmt.Errorf("sim settings: %w", err)
 	}
 
+	// From the seed: one to three host groups, the hosts dealt round-robin;
+	// g2 is not bound to the network, g1 has a host limit of its own, and
+	// every other seed runs g2 without canary.
+	groups := simHostGroups[:1+(seed/19)%3]
+	for i, a := range s.world.agents {
+		a.group = groups[i%len(groups)]
+	}
+
+	leased := []float64{50, 100}[(seed/23)%2]
+	canary := (seed/29)%2 == 0
+	s.store.hostGroups = map[string]fleet.HostGroupSettings{
+		"g1": {MaxLeasedPercent: &leased}, "g2": {Canary: &canary},
+	}
+
 	if err := s.boot(s.store); err != nil {
 		return nil, err
 	}
@@ -278,13 +302,14 @@ func (s *sim) newID() string {
 // service builds a scheduler over a store, as a controller start does.
 func (s *sim) service(st *fakeStore, newID func() string) (*service, error) {
 	svc, ok := New(s.log, Options{
-		Store:    st,
-		Health:   s.world.health,
-		Liveness: st.listLiveness,
-		Attested: s.world.attestedSlots,
-		Defaults: s.defaults,
-		Now:      func() time.Time { return s.world.now },
-		NewID:    newID,
+		Store:        st,
+		Health:       s.world.health,
+		Liveness:     st.listLiveness,
+		Attested:     s.world.attestedSlots,
+		Defaults:     s.defaults,
+		Now:          func() time.Time { return s.world.now },
+		NewID:        newID,
+		NetworkBinds: simNetworkBinds,
 	}).(*service)
 	if !ok {
 		return nil, errors.New("sim: New did not return *service")
@@ -405,7 +430,7 @@ func (s *sim) syncAgents() error {
 		}
 
 		req := w.request(a)
-		host := &fleet.Host{Name: a.name, Validators: a.val, LastSeen: w.now, Status: req}
+		host := &fleet.Host{Name: a.name, Group: a.group, Validators: a.val, LastSeen: w.now, Status: req}
 
 		s.store.recordSync(host)
 
@@ -553,6 +578,7 @@ func (s *sim) reconcile() error {
 func (s *sim) facts() *simFacts {
 	w := s.world
 	settings, _ := s.store.LoadSettings(context.Background(), s.defaults)
+	layers, _ := s.store.LoadHostGroupSettings(context.Background())
 	health := w.health()
 	epoch := w.epochOf(health.UpdatedAt)
 
@@ -560,6 +586,7 @@ func (s *sim) facts() *simFacts {
 		now:            w.now,
 		since:          s.since,
 		settings:       settings,
+		layers:         layers,
 		health:         health,
 		hosts:          make(map[string]*simHostFact, len(w.agents)),
 		publishedEpoch: w.publishedEpoch,
@@ -586,6 +613,7 @@ func (s *sim) facts() *simFacts {
 		live := w.publishedLive(a)
 
 		f.hosts[a.name] = &simHostFact{
+			group:         registered.Group,
 			weight:        a.weight,
 			live:          live,
 			holdRequested: requested[a.name],
@@ -644,25 +672,8 @@ func (s *sim) checkPlan() error {
 		return fmt.Errorf("%d leases with image work are granted or pulling, at most %d may", pulls, limit)
 	}
 
-	// A host that works without a lease takes a slot like one that holds one,
-	// and so does a charged host, whatever lighter lease it holds; an
-	// independent lease takes a place in its own limit.
-	f := s.facts()
-	slots := len(leased) - independent
-
-	for name, h := range f.hosts {
-		switch {
-		case leased[name] && byLease[name] != protocol.ImpactIndependent:
-		case f.charged(h), !leased[name] && f.working(h):
-			slots++
-		}
-	}
-
-	if plan.Budget.LeasedHosts != slots || plan.Budget.IndependentHosts != independent {
-		return fmt.Errorf("plan counts %d leased and %d independent hosts, %d leases are open "+
-			"(%d independent) and %d hosts work without one or are charged",
-			plan.Budget.LeasedHosts, plan.Budget.IndependentHosts, len(leased), independent,
-			slots+independent-len(leased))
+	if err := s.checkHostGroups(plan, leased, byLease); err != nil {
+		return err
 	}
 
 	for i, q := range plan.Queue {
@@ -679,6 +690,68 @@ func (s *sim) checkPlan() error {
 
 		word, _, _ := strings.Cut(q.Reason, " ")
 		s.stats["waits: "+word]++
+	}
+
+	return nil
+}
+
+// checkHostGroups checks the plan's host groups against the world: their
+// hosts, and their leased and independent hosts.
+func (s *sim) checkHostGroups(plan *Plan, leased map[string]bool, byLease map[string]protocol.Impact) error {
+	// A host that works without a lease takes a slot like one that holds one,
+	// and so does a charged host, whatever lighter lease it holds; an
+	// independent lease takes a place in its own limit. Each host group
+	// counts its own hosts.
+	f := s.facts()
+	type count struct{ hosts, slots, independent int }
+
+	counts := make(map[string]*count, len(simHostGroups))
+
+	for name, h := range f.hosts {
+		c := counts[h.group]
+		if c == nil {
+			c = &count{}
+			counts[h.group] = c
+		}
+
+		c.hosts++
+
+		switch {
+		case leased[name] && byLease[name] == protocol.ImpactIndependent:
+			c.independent++
+
+			if f.charged(h) {
+				c.slots++
+			}
+		case leased[name]:
+			c.slots++
+		case f.charged(h), f.working(h):
+			c.slots++
+		}
+	}
+
+	if len(plan.HostGroups) != len(counts) {
+		return fmt.Errorf("plan has %d host groups, the hosts are in %d", len(plan.HostGroups), len(counts))
+	}
+
+	for name, c := range counts {
+		hg, ok := plan.HostGroups[name]
+
+		switch {
+		case !ok:
+			return fmt.Errorf("plan has no host group %q", name)
+		case hg.Hosts != c.hosts:
+			return fmt.Errorf("plan counts %d hosts in host group %q, it has %d", hg.Hosts, name, c.hosts)
+		case hg.Budget.LeasedHosts != c.slots || hg.Budget.IndependentHosts != c.independent:
+			return fmt.Errorf("plan counts %d leased and %d independent hosts in host group %q, "+
+				"the world %d and %d", hg.Budget.LeasedHosts, hg.Budget.IndependentHosts, name, c.slots, c.independent)
+		case hg.Network != simNetworkBinds(name):
+			return fmt.Errorf("plan says host group %q is network-bound: %v", name, hg.Network)
+		}
+	}
+
+	if plan.Budget != plan.HostGroups[""].Budget {
+		return errors.New("the plan's budget is not the default host group's")
 	}
 
 	return nil
@@ -754,6 +827,12 @@ func (s *sim) pickRollout(want func(*fleet.Rollout) bool) *fleet.Rollout {
 func (s *sim) randomStep() error {
 	w := s.world
 
+	if s.hgRng.IntN(100) < 8 {
+		if err := s.hostGroupEvent(); err != nil {
+			return err
+		}
+	}
+
 	switch n := s.rng.IntN(1000); {
 	case n < 470:
 		d := time.Duration([]int{2, 5, 5, 10, 10, 20, 30, 48}[s.rng.IntN(8)]) * time.Second
@@ -822,6 +901,74 @@ func (s *sim) randomStep() error {
 	}
 
 	w.sample()
+
+	return nil
+}
+
+// simHostGroups are the host groups of the simulated hosts.
+var simHostGroups = []string{"", "g1", "g2"}
+
+// simNetworkBinds binds every host group but g2 to the network.
+func simNetworkBinds(hostGroup string) bool { return hostGroup != "g2" }
+
+// hostGroupEvent flips a host's busy check, giving it one first, or opens
+// or takes away a grant window of a named host group.
+func (s *sim) hostGroupEvent() error {
+	w := s.world
+	a := w.agents[s.hgRng.IntN(len(w.agents))]
+
+	if s.hgRng.IntN(10) < 7 {
+		if a.busy == nil {
+			a.busy = &protocol.BusyState{Name: "job", Scope: protocol.BusyScopeHost}
+			if s.hgRng.IntN(3) == 0 {
+				a.busy.Scope = protocol.BusyScopeGroup
+			}
+		}
+
+		a.busyUntil = w.now.Add(time.Duration(20+s.hgRng.IntN(400)) * time.Second)
+		a.busy.Reason, a.busy.Error = "running", ""
+
+		if s.hgRng.IntN(4) == 0 {
+			a.busy.Reason, a.busy.Error = "", "exit status 2"
+		}
+
+		s.note("%s: busy (%s) for %s", a.name, a.busy.Scope, a.busyUntil.Sub(w.now))
+
+		return nil
+	}
+
+	if a.group == "" {
+		return nil
+	}
+
+	layers, err := s.store.LoadHostGroupSettings(context.Background())
+	if err != nil {
+		return err
+	}
+
+	gs := layers[a.group]
+
+	if gs.GrantWindow != nil {
+		gs.GrantWindow = nil
+		s.note("group %s: no grant window", a.group)
+	} else {
+		start := w.now.Add(time.Duration(s.hgRng.IntN(4200)-600) * time.Second).UTC()
+		gs.GrantWindow = &fleet.GrantWindow{Spans: []fleet.WindowSpan{{
+			Days:     []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"},
+			Start:    start.Format("15:04"),
+			Duration: fleet.Duration(time.Duration(15+s.hgRng.IntN(46)) * time.Minute),
+		}}}
+		s.note("group %s: grant window daily %s for %s", a.group, gs.GrantWindow.Spans[0].Start,
+			gs.GrantWindow.Spans[0].Duration.Std())
+	}
+
+	if err := s.store.SaveHostGroupSettings(context.Background(), a.group, &gs); errors.Is(err, errWrite) {
+		s.note("  saving the group settings failed: %v", err)
+
+		return nil
+	} else if err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -1376,6 +1523,20 @@ func (s *sim) converge() error {
 		a.syncingUntil, a.elOfflineUntil, a.elDownUntil = time.Time{}, time.Time{}, time.Time{}
 		a.peerCapUntil, a.elLag = time.Time{}, 0
 		a.dead, a.sloppy, a.blind = false, false, false
+
+		a.busyUntil = time.Time{}
+	}
+
+	layers, err := s.store.LoadHostGroupSettings(ctx)
+	if err != nil {
+		return err
+	}
+
+	for name, gs := range layers {
+		gs.GrantWindow = nil
+		if err = s.store.SaveHostGroupSettings(ctx, name, &gs); err != nil {
+			return fmt.Errorf("converge: settings of host group %s: %w", name, err)
+		}
 	}
 
 	set, err := s.svc.Settings(ctx)
@@ -1721,7 +1882,7 @@ func TestSimulation(t *testing.T) {
 			"slot-duration forks", "leases ended by a person: granted", "leases ended by a person: running",
 			"leases ended by a person: verifying", "waits: verb", "waits: validators", "waits: hosts",
 			"waits: network", "waits: after", "completed unlabelled rollouts",
-			"waits: image", "outcome recovered", "outcome no-worse",
+			"waits: image", "outcome recovered", "completed rollouts of named host groups", "outcome no-worse", "waits: busy:", "waits: outside",
 		} {
 			if total[what] == 0 {
 				t.Errorf("the simulation never produced any %s", what)
@@ -1783,10 +1944,15 @@ type simManual struct {
 // simAgent is one simulated host with its agent. It speaks the protocol the
 // way pkg/protocol describes it.
 type simAgent struct {
-	name   string
-	val    []identity.ValidatorRange
-	weight uint64
-	probes bool
+	name string
+	// group is the host group of its certificate; busy its busy check,
+	// which is busy until busyUntil.
+	group     string
+	busy      *protocol.BusyState
+	busyUntil time.Time
+	val       []identity.ValidatorRange
+	weight    uint64
+	probes    bool
 	// peerMax is how many peers the host's clients have once they found them
 	// all again. It follows from the host's number, so that no seed draws a
 	// different history for it.
@@ -2957,6 +3123,17 @@ func (w *simWorld) request(a *simAgent) *protocol.SyncRequest {
 		DirectiveAcks:   slices.Clone(a.acks),
 	}
 
+	if a.busy != nil {
+		b := *a.busy
+		b.Busy = w.now.Before(a.busyUntil)
+
+		if !b.Busy {
+			b.Reason, b.Error = "", ""
+		}
+
+		req.Busy = []protocol.BusyState{b}
+	}
+
 	for _, c := range a.containers {
 		pc := protocol.Container{
 			Name: c.name, Image: c.image, Digest: c.running, State: "running", Managed: c.managed,
@@ -3177,6 +3354,7 @@ func (w *simWorld) onTarget(a *simAgent) error {
 //     host.
 // 10. While the gate is open, a lease granted in a rollout that has a canary
 //     and no success yet goes to the canary or to a host in the repair stage.
+//     A rollout of a host group without canary has none.
 //  4. No such grant while the world's gate is closed, with one exception:
 //     the gate is closed for participation or finality (not for want of
 //     data), none of the host's validators attests and nothing is leased.
@@ -3203,6 +3381,8 @@ func (w *simWorld) onTarget(a *simAgent) error {
 // simHostFact is what the simulated world knows about one registered host.
 // None of it comes from the scheduler.
 type simHostFact struct {
+	// group is the host group the host registered with.
+	group  string
 	weight uint64
 	// live is how many validators attested in the newest liveness epoch the
 	// beacon service settled (the full weight without a row).
@@ -3234,8 +3414,10 @@ type simFacts struct {
 	// sync and since.
 	since    time.Time
 	settings fleet.Settings
-	health   fleet.NetworkHealth
-	hosts    map[string]*simHostFact
+	// layers are the settings of the named host groups.
+	layers map[string]fleet.HostGroupSettings
+	health fleet.NetworkHealth
+	hosts  map[string]*simHostFact
 	// publishedEpoch is the newest epoch with liveness rows in the store.
 	publishedEpoch uint64
 	havePublished  bool
@@ -3264,6 +3446,74 @@ func (f *simFacts) working(h *simHostFact) bool {
 // and it is not stale.
 func (f *simFacts) charged(h *simHostFact) bool {
 	return h.unproven != nil && !f.stale(h)
+}
+
+// hostGroupSettings are the effective settings of a host group.
+func (f *simFacts) hostGroupSettings(hostGroup string) fleet.Settings {
+	if hostGroup == "" {
+		return f.settings
+	}
+
+	layer := f.layers[hostGroup]
+
+	return f.settings.For(&layer)
+}
+
+// subset is the facts of the hosts in, with the settings, and the hosts of
+// leased among them.
+func (f *simFacts) subset(
+	in func(*simHostFact) bool, settings fleet.Settings, leased map[string]protocol.Impact,
+) (*simFacts, map[string]protocol.Impact) {
+	sub := *f
+	sub.settings = settings
+	sub.hosts = make(map[string]*simHostFact, len(f.hosts))
+	subLeased := make(map[string]protocol.Impact, len(leased))
+
+	for name, h := range f.hosts {
+		if in(h) {
+			sub.hosts[name] = h
+
+			if impact, ok := leased[name]; ok {
+				subLeased[name] = impact
+			}
+		}
+	}
+
+	return &sub, subLeased
+}
+
+// hostGroup is the facts of a host group's hosts with its settings.
+func (f *simFacts) hostGroup(hostGroup string, leased map[string]protocol.Impact) (*simFacts, map[string]protocol.Impact) {
+	return f.subset(func(h *simHostFact) bool { return h.group == hostGroup }, f.hostGroupSettings(hostGroup), leased)
+}
+
+// network is the facts of the hosts of the network-bound host groups.
+func (f *simFacts) network(leased map[string]protocol.Impact) (*simFacts, map[string]protocol.Impact) {
+	return f.subset(func(h *simHostFact) bool { return simNetworkBinds(h.group) }, f.settings, leased)
+}
+
+// busy reports whether a busy check keeps the host from a lease: one of its
+// own, or a group-scope one of another host of its group that is busy or
+// stale.
+func (f *simFacts) busy(name string) bool {
+	h := f.hosts[name]
+
+	for other, o := range f.hosts {
+		if o.status == nil || o.group != h.group {
+			continue
+		}
+
+		for _, b := range o.status.Busy {
+			switch {
+			case other == name && b.Busy:
+				return true
+			case other != name && b.Scope == protocol.BusyScopeGroup && (b.Busy || f.stale(o)):
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // chargedOthers counts the charged hosts other than host that do not hold a
@@ -3388,8 +3638,10 @@ func (o *oracle) observe(f *simFacts, snap *simSnapshot) error {
 		}
 	}
 
-	// The gate is evaluated once per reconcile, before the first grant.
-	gate := oracleGate(f, leased)
+	// The gate is evaluated once per reconcile, before the first grant, over
+	// the hosts of the network-bound host groups.
+	nf, nl := f.network(leased)
+	gate := oracleGate(nf, nl)
 
 	for _, l := range granted {
 		if err := o.checkGrant(f, snap, l, leased, gate); err != nil {
@@ -3541,6 +3793,10 @@ func oracleGate(f *simFacts, leased map[string]protocol.Impact) []string {
 		tracked, total, live uint64
 	)
 
+	if len(f.hosts) == 0 {
+		return nil
+	}
+
 	if n.UpdatedAt.IsZero() || f.now.Sub(n.UpdatedAt) > 2*f.epoch {
 		reasons = append(reasons, gateBeacon)
 	}
@@ -3673,6 +3929,10 @@ func (o *oracle) checkGrant(
 		return err
 	}
 
+	if err := oracleHostGroup(f, snap, l, host); err != nil {
+		return err
+	}
+
 	// bound is the class of the needs whose rollouts do not ignore the
 	// budget: they alone answer to the gate and the limits. passing: every
 	// such need that the gate holds back is of a rollout that ignores it;
@@ -3680,6 +3940,7 @@ func (o *oracle) checkGrant(
 	exempt, anyExempt := true, false
 	passing, approved := true, true
 	bound := protocol.ImpactIndependent
+	gated := len(gate) > 0 && simNetworkBinds(host.group)
 
 	for i := range l.Needs {
 		r := snap.rollout(l.Rollouts[l.Needs[i].ID])
@@ -3687,7 +3948,7 @@ func (o *oracle) checkGrant(
 			return fmt.Errorf("need %s is served for no rollout", l.Needs[i].ID)
 		}
 
-		if err := o.checkRollout(f, r, l, len(gate) == 0); err != nil {
+		if err := o.checkRollout(f, r, l, !gated); err != nil {
 			return fmt.Errorf("rollout %s (%s): %w", r.ID, r.Key, err)
 		}
 
@@ -3711,14 +3972,49 @@ func (o *oracle) checkGrant(
 		return nil
 	}
 
-	if len(gate) > 0 && bound != protocol.ImpactIndependent && !passing {
-		busy := oracleCount(leased, protocol.ImpactNode) + f.chargedOthers(leased, l.Host)
+	if gated && bound != protocol.ImpactIndependent && !passing {
+		nf, nl := f.network(leased)
+		busy := oracleCount(nl, protocol.ImpactNode) + nf.chargedOthers(nl, l.Host)
+
 		if err := o.checkClosedGate(host, gate, busy, approved); err != nil {
 			return err
 		}
 	}
 
-	return oracleBudget(f, leased, l.Host, bound)
+	gf, gl := f.hostGroup(host.group, leased)
+
+	return oracleBudget(gf, gl, l.Host, bound)
+}
+
+// oracleHostGroup checks a grant against the host's host group: the group
+// is not paused, no busy check holds the host back, every rollout served is
+// one of the group (a person's manual rollout aside) and passes a closed
+// grant window only when it ignores it.
+func oracleHostGroup(f *simFacts, snap *simSnapshot, l *fleet.Lease, host *simHostFact) error {
+	set := f.hostGroupSettings(host.group)
+
+	switch {
+	case set.Paused:
+		return fmt.Errorf("host group %q is paused", host.group)
+	case f.busy(l.Host):
+		return errors.New("the host is busy")
+	}
+
+	open := set.GrantWindow.Open(f.now)
+
+	for _, id := range l.Rollouts {
+		r := snap.rollout(id)
+
+		switch {
+		case r == nil:
+		case !r.Directed() && r.HostGroup != host.group:
+			return fmt.Errorf("rollout %s of host group %q serves a host of %q", r.ID, r.HostGroup, host.group)
+		case !open && !r.IgnoreWindow:
+			return fmt.Errorf("rollout %s granted outside the grant window of host group %q", r.ID, host.group)
+		}
+	}
+
+	return nil
 }
 
 // checkClosedGate checks a grant of node work past the closed gate. busy are
@@ -3806,17 +4102,19 @@ func oracleWholeGroups(h *simHostFact, l *fleet.Lease) error {
 // halted, not paused and approved where its policy asks for that, and the
 // host is its member under this lease. While the gate is open (its one
 // exception skips the order), the host does not wait for the canary
-// (invariant 10).
+// (invariant 10). The policy and the canary are those of the rollout's host
+// group.
 func (o *oracle) checkRollout(f *simFacts, r *fleet.Rollout, l *fleet.Lease, gateOpen bool) error {
+	set := f.hostGroupSettings(r.HostGroup)
 	policy := fleet.PolicyAuto
 
 	switch r.Kind {
 	case fleet.RolloutGroup:
-		policy, _ = f.settings.ImagePolicy(r.Team, r.ContainerKind)
+		policy, _ = set.ImagePolicy(r.Team, r.ContainerKind)
 	case fleet.RolloutPackages:
-		policy = f.settings.PolicyPackages
+		policy = set.PolicyPackages
 	case fleet.RolloutReboot:
-		policy = f.settings.PolicyReboot
+		policy = set.PolicyReboot
 	default:
 	}
 
@@ -3833,6 +4131,8 @@ func (o *oracle) checkRollout(f *simFacts, r *fleet.Rollout, l *fleet.Lease, gat
 		return errors.New("the policy is manual and nobody approved the rollout")
 	case m == nil || m.State != fleet.HostLeased || m.LeaseID != l.ID:
 		return errors.New("the host is not a member leased by this lease")
+	case !set.Canary && r.Canary != "":
+		return fmt.Errorf("the host group has no canary, the rollout has %s", r.Canary)
 	case gateOpen && r.Canary != "" && r.Canary != l.Host && !oracleSucceeded(r) && m.Stage != fleet.StageRepair:
 		return fmt.Errorf("the host waits for the canary %s", r.Canary)
 	default:

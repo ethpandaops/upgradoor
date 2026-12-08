@@ -18,9 +18,9 @@ func approver(services string, teams ...string) *authz.User {
 	return &authz.User{Actor: controllertest.UserEmail, Services: services, Teams: teams}
 }
 
-// Whoever may approve a rollout lets it pass the gate or the budget: manage,
-// its team's twin, or the action on every member of an action rollout. Admin
-// is not needed.
+// Whoever may approve a rollout lets it pass the gate, the budget or the
+// grant window: manage, its team's twin, or the action on every member of an
+// action rollout. Admin is not needed.
 func TestIgnoreGatePermissions(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -51,7 +51,7 @@ func TestIgnoreGatePermissions(t *testing.T) {
 		},
 	}
 
-	for _, action := range []string{"ignore-gate", "ignore-budget"} {
+	for _, action := range []string{"ignore-gate", "ignore-budget", "ignore-window"} {
 		for _, tt := range tests {
 			t.Run(action+"/"+tt.name, func(t *testing.T) {
 				h := newHarness(t, nil)

@@ -24,8 +24,10 @@ type HostActionRequest struct {
 	// PauseAfterCanary pauses the rollout at its first success.
 	PauseAfterCanary bool `json:"pauseAfterCanary"`
 	// IgnoreGate passes a closed network gate (RollRequest.IgnoreGate).
-	IgnoreGate bool   `json:"ignoreGate"`
-	Reason     string `json:"reason"`
+	IgnoreGate bool `json:"ignoreGate"`
+	// IgnoreWindow passes a closed grant window (RollRequest.IgnoreWindow).
+	IgnoreWindow bool   `json:"ignoreWindow"`
+	Reason       string `json:"reason"`
 	// Basis is what permits the person on each selected host (admin,
 	// feature, team or open), set by the API; a host without one is refused.
 	Basis map[string]string `json:"-"`
@@ -60,6 +62,11 @@ func (s *service) HostAction(ctx context.Context, actor string, req HostActionRe
 		return nil, err
 	}
 
+	hostGroup, err := oneHostGroup(hosts)
+	if err != nil {
+		return nil, err
+	}
+
 	settings, err := s.Settings(ctx)
 	if err != nil {
 		return nil, err
@@ -75,6 +82,8 @@ func (s *service) HostAction(ctx context.Context, actor string, req HostActionRe
 		Approved:         true,
 		PauseAfterCanary: req.PauseAfterCanary,
 		IgnoreGate:       req.IgnoreGate,
+		IgnoreWindow:     req.IgnoreWindow,
+		HostGroup:        hostGroup,
 		CreatedBy:        actorName(actor),
 		CreatedAt:        now,
 		UpdatedAt:        now,
@@ -128,7 +137,8 @@ func (s *service) HostAction(ctx context.Context, actor string, req HostActionRe
 
 	changes.Audit = []fleet.AuditEntry{s.entry(actor, "action.host-action", r.ID, map[string]any{
 		"action": req.Action, keyHosts: res.Hosts, "rejected": res.Rejected, "basis": basis,
-		"pauseAfterCanary": req.PauseAfterCanary, keyIgnoreGate: req.IgnoreGate, keyReason: req.Reason,
+		"pauseAfterCanary": req.PauseAfterCanary, keyIgnoreGate: req.IgnoreGate,
+		keyIgnoreWindow: req.IgnoreWindow, keyReason: req.Reason,
 	})}
 
 	if err := s.commit(ctx, changes); err != nil {
@@ -142,10 +152,12 @@ func (s *service) HostAction(ctx context.Context, actor string, req HostActionRe
 }
 
 // hostActionRefusal says why a host cannot take a host action; empty when
-// it can.
+// it can. A host that its own busy checks keep busy cannot.
 func hostActionRefusal(
 	h *fleet.Host, req *HostActionRequest, now, since time.Time, settings *fleet.Settings,
 ) string {
+	busy := hostBusy(h)
+
 	switch {
 	case req.Basis[h.Name] == "":
 		return "not permitted"
@@ -161,6 +173,8 @@ func hostActionRefusal(
 		return h.Incompatible()
 	case hostStale(h, now, since, settings.HostStaleAfter.Std()):
 		return reasonAgentSilent
+	case busy != "":
+		return reasonBusyPrefix + busy
 	default:
 		return ""
 	}

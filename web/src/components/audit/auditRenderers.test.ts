@@ -4,7 +4,16 @@ import golden from '../../api/wire.golden.json';
 import type { AuditEntry } from '../../api/types';
 import { FALLBACK, FALLBACK_ACTIONS, auditRenderers, humanize } from './auditRenderers';
 
-const renderers = auditRenderers(new Map([['paused', 'Global pause']]));
+const renderers = auditRenderers(
+  new Map([
+    ['paused', 'Global pause'],
+    ['maxLeasedPercent', 'Max hosts at once'],
+  ]),
+  new Map([
+    ['paused', 'Pause group'],
+    ['maxLeasedPercent', 'Max hosts at once'],
+  ])
+);
 
 const entry = (action: string, detail?: Record<string, unknown>, target = 'node-1'): AuditEntry => ({
   id: 1,
@@ -88,6 +97,35 @@ describe('auditRenderers', () => {
     expect(r.title(unknown)).toBe('1 SSH session of an unknown key');
     expect(r.tone?.(unknown)).toBe('warning');
     expect(r.summary?.(unknown)).toBe('end unknown');
+  });
+
+  it('reads the host group entries', () => {
+    const r = (e: AuditEntry) => renderers[e.action] ?? FALLBACK;
+
+    // The layer before and after: a setting given back to the global value is in before only.
+    const settings = entry(
+      'hostgroup.settings.update',
+      { before: { maxLeasedPercent: 50, canary: false }, after: { canary: false, paused: true } },
+      'hostgroup:snapshotter'
+    );
+    expect(r(settings).title(settings)).toBe('Changed the settings of group snapshotter');
+    expect(r(settings).summary?.(settings)).toBe('Max hosts at once, Pause group');
+    expect(r(settings).changeLabel?.('paused')).toBe('Pause group');
+    expect(r(entry('settings.update', {}, 'settings')).changeLabel?.('paused')).toBe('Global pause');
+
+    const moved = entry('host.group-changed', {
+      before: { group: '' },
+      after: { group: 'runners' },
+      remoteAddr: '10.0.0.7',
+    });
+    expect(r(moved).title(moved)).toBe('Host group changed');
+    expect(r(moved).summary?.(moved)).toBe('default → runners');
+    expect(r(moved).changeLabel?.('group')).toBe('Group');
+    expect(r(moved).fields?.map(f => f.key)).toContain('remoteAddr');
+
+    const window = entry('action.ignore-window', { reason: 'urgent fix' }, 'ro-1');
+    expect(r(window).title(window)).toBe('Let the rollout ignore the grant window');
+    expect(r(window).tone?.(window)).toBe('warning');
   });
 
   it('humanizes names', () => {

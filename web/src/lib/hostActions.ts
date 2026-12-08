@@ -28,7 +28,7 @@ export function actionBasis(login: Login, info: ActionInfo): string {
   const feature = info.feature || FEATURE.manage;
   if ((Object.values(FEATURE) as string[]).includes(feature) && hasFeature(login, feature)) return 'feature';
 
-  if (list(info.teams).some(t => login.teams.includes(t))) return 'team';
+  if (login.noTeams !== true && list(info.teams).some(t => login.teams.includes(t))) return 'team';
   return '';
 }
 

@@ -341,3 +341,58 @@ func TestRecreate(t *testing.T) {
 		})
 	}
 }
+
+func TestRunActionEffects(t *testing.T) {
+	h := loadHost(t)
+	upgradable := []protocol.Upgradable{
+		{Name: "docker-ce", Arch: "amd64", Candidate: "28.1"},
+		{Name: "openssl", Arch: "amd64", Candidate: "3.5.2", Security: true},
+		{Name: "curl", Arch: "amd64", Candidate: "8.14"},
+	}
+	names := func() []string {
+		inv, err := h.Inventory(t.Context())
+		require.NoError(t, err)
+
+		out := make([]string, 0, len(inv.Upgradable))
+		for _, u := range inv.Upgradable {
+			out = append(out, u.Name)
+		}
+
+		return out
+	}
+
+	h.SetUpgradable(upgradable)
+	h.SetAction([]string{"/hook"}, nil, EffectNone)
+	h.SetAction([]string{"/fail"}, &protocol.ActionResult{ExitCode: 1}, EffectUpdates)
+	h.SetAction([]string{"/updates"}, nil, EffectUpdates)
+
+	assert.Equal(t, 0, h.RunAction(t.Context(), []string{"/hook"}, time.Second).ExitCode)
+	assert.Equal(t, 1, h.RunAction(t.Context(), []string{"/fail"}, time.Second).ExitCode)
+	assert.ElementsMatch(t, []string{"docker-ce", "openssl", "curl"}, names())
+
+	h.RunAction(t.Context(), []string{"/other"}, time.Second)
+	assert.ElementsMatch(t, []string{"docker-ce", "curl"}, names(), "default: security updates")
+
+	h.SetUpgradable(upgradable)
+	h.RunAction(t.Context(), []string{"/updates"}, time.Second)
+	assert.Equal(t, []string{"docker-ce"}, names(), "every update outside the blocked set")
+}
+
+func TestBusyAndChecks(t *testing.T) {
+	h := loadHost(t)
+
+	assert.Empty(t, h.Busy(t.Context()))
+	assert.Empty(t, h.Checks(t.Context()))
+	assert.Empty(t, h.Calls(), "nothing configured, nothing recorded")
+
+	busy := protocol.BusyState{Name: "job", Busy: true, Reason: "job 7", Scope: protocol.BusyScopeHost}
+	check := protocol.CheckResult{Name: "runner", Healthy: true}
+
+	h.SetBusy(busy)
+	h.SetChecks(check)
+
+	assert.Equal(t, []protocol.BusyState{busy}, h.Busy(t.Context()))
+	assert.Equal(t, []protocol.BusyState{busy}, h.BusyNow(t.Context()))
+	assert.Equal(t, []protocol.CheckResult{check}, h.Checks(t.Context()))
+	assert.Equal(t, []string{"busy job", "busy now job", "check runner"}, h.Calls())
+}

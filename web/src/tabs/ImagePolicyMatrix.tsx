@@ -2,7 +2,6 @@ import { list, type Policy } from '../api/types';
 import { useLive } from '../components/Live';
 import { cx } from '../components/primitives';
 import {
-  POLICY_LABEL,
   kindPolicy,
   kindRows,
   parsePolicies,
@@ -13,7 +12,7 @@ import {
   type FieldSpec,
   type SettingsForm,
 } from '../lib/settingsForm';
-import { PolicySwitch, TreeMarks, TreeRow, type FieldState, type SwitchChoice } from './settingsParts';
+import { InheritField, POLICY_CHOICES, PolicySwitch, TreeMarks, TreeRow, type FieldState } from './settingsParts';
 
 /** MatrixField is a setting of the matrix with its form state. */
 interface MatrixField {
@@ -22,9 +21,9 @@ interface MatrixField {
 }
 
 /** withEntry returns the policies with one entry set to its own policy, or removed to inherit. */
-function withEntry(policies: Record<string, Policy>, name: string, choice: SwitchChoice): Record<string, Policy> {
+function withEntry(policies: Record<string, Policy>, name: string, choice: Policy | undefined): Record<string, Policy> {
   const next = { ...policies };
-  if (choice === 'inherit') Reflect.deleteProperty(next, name);
+  if (choice === undefined) Reflect.deleteProperty(next, name);
   else next[name] = choice;
   return next;
 }
@@ -90,7 +89,7 @@ export function ImagePolicyMatrix({
           disabled={root.state.disabled}
           reason={root.state.reason}
           onChange={choice => {
-            if (choice !== 'inherit') root.state.set(choice);
+            root.state.set(choice);
           }}
         />
       </TreeRow>
@@ -202,10 +201,7 @@ export function ImagePolicyMatrix({
 /** STICKY keeps the first column in view while the table scrolls sideways. */
 const STICKY = 'sticky left-0 z-10 bg-surface';
 
-/**
- * PolicyCell is one entry of the matrix as a compact select: inherit (named
- * with the value it follows, outlined dashed), auto or manual (solid).
- */
+/** PolicyCell is one entry of the matrix: inherit (named with the value it follows) or its own policy. */
 function PolicyCell({
   label,
   own,
@@ -220,29 +216,18 @@ function PolicyCell({
   /** chain says what an inheriting cell follows, for its tooltip. */
   chain: string;
   state: FieldState;
-  onChange: (choice: SwitchChoice) => void;
+  onChange: (choice: Policy | undefined) => void;
 }) {
-  const inherits = own === undefined;
-
   return (
-    <select
-      aria-label={label}
-      value={own ?? 'inherit'}
+    <InheritField
+      label={label}
+      own={own}
+      inherited={inherited}
+      chain={chain}
+      choices={POLICY_CHOICES}
       disabled={state.disabled}
-      title={state.disabled && state.reason ? state.reason : inherits ? chain : `own policy: ${own}`}
-      onChange={e => {
-        onChange(e.target.value as SwitchChoice);
-      }}
-      className={cx(
-        'h-7 w-36 cursor-pointer rounded-sm border px-1.5 text-xs/5 font-medium disabled:cursor-not-allowed disabled:opacity-60 max-sm:h-9',
-        inherits
-          ? 'border-dashed border-accent bg-surface text-muted'
-          : 'border-border-strong bg-surface-selected text-foreground'
-      )}
-    >
-      <option value="inherit">Inherit · {inherited}</option>
-      <option value="auto">{POLICY_LABEL.auto}</option>
-      <option value="manual">{POLICY_LABEL.manual}</option>
-    </select>
+      reason={state.reason}
+      onChange={onChange}
+    />
   );
 }

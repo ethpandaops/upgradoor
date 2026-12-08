@@ -1,5 +1,5 @@
 {
- "version": "2de45e4d320c",
+ "version": "bd9a2e8a75f8",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -7,6 +7,7 @@
   "d.l": "Lease",
   "d.v": "Inventory",
   "d.x": "wireDetail",
+  "g": "wireHostGroup",
   "h": "wireHost",
   "im": "wireImage",
   "le": "Lease",
@@ -195,6 +196,30 @@
     "omit": true
    }
   ],
+  "BusyState": [
+   {
+    "n": "name",
+    "t": "s"
+   },
+   {
+    "n": "busy",
+    "t": "b"
+   },
+   {
+    "n": "reason",
+    "t": "r",
+    "omit": true
+   },
+   {
+    "n": "scope",
+    "t": "r"
+   },
+   {
+    "n": "error",
+    "t": "r",
+    "omit": true
+   }
+  ],
   "CLHealth": [
    {
     "n": "reachable",
@@ -250,6 +275,21 @@
    {
     "n": "busy",
     "t": "j",
+    "omit": true
+   }
+  ],
+  "CheckResult": [
+   {
+    "n": "name",
+    "t": "s"
+   },
+   {
+    "n": "healthy",
+    "t": "b"
+   },
+   {
+    "n": "error",
+    "t": "r",
     "omit": true
    }
   ],
@@ -608,6 +648,34 @@
     "omit": true
    }
   ],
+  "DiskStats": [
+   {
+    "n": "mount",
+    "t": "r"
+   },
+   {
+    "n": "total",
+    "t": "n"
+   },
+   {
+    "n": "used",
+    "t": "n"
+   },
+   {
+    "n": "available",
+    "t": "n"
+   }
+  ],
+  "DiskUsage": [
+   {
+    "n": "mount",
+    "t": "r"
+   },
+   {
+    "n": "used",
+    "t": "n"
+   }
+  ],
   "ELHealth": [
    {
     "n": "reachable",
@@ -631,6 +699,14 @@
     "omit": true
    }
   ],
+  "GrantWindow": [
+   {
+    "n": "spans",
+    "t": "a",
+    "of": "WindowSpan",
+    "omit": true
+   }
+  ],
   "Hold": [
    {
     "n": "local",
@@ -645,6 +721,130 @@
     "n": "holds",
     "t": "a",
     "of": "HostHold",
+    "omit": true
+   }
+  ],
+  "HookResults": [
+   {
+    "n": "drain",
+    "t": "o",
+    "of": "ActionResult",
+    "omit": true
+   },
+   {
+    "n": "restore",
+    "t": "o",
+    "of": "ActionResult",
+    "omit": true
+   }
+  ],
+  "HostGroupEffective": [
+   {
+    "n": "policyImage",
+    "t": "r"
+   },
+   {
+    "n": "policyPackages",
+    "t": "r"
+   },
+   {
+    "n": "policyReboot",
+    "t": "r"
+   },
+   {
+    "n": "maxLeasedPercent",
+    "t": "n"
+   },
+   {
+    "n": "canary",
+    "t": "b"
+   },
+   {
+    "n": "grantWindow",
+    "t": "o",
+    "of": "GrantWindow"
+   }
+  ],
+  "HostGroupSettings": [
+   {
+    "n": "maxUnavailablePercent",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "maxLeasedPercent",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "maxIndependentPercent",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "readyStableFor",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "readinessTimeout",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "minPeers",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "policyImage",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "policyPackages",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "policyReboot",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "actionPolicies",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "pauseAfterCanaryImage",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "pauseAfterCanaryPackages",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "pauseAfterCanaryReboot",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "canary",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "paused",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "grantWindow",
+    "t": "o",
+    "of": "GrantWindow",
     "omit": true
    }
   ],
@@ -701,6 +901,11 @@
     "omit": true
    },
    {
+    "n": "busy",
+    "t": "s",
+    "omit": true
+   },
+   {
     "n": "holdRequests",
     "t": "a",
     "of": "PendingHold",
@@ -730,6 +935,17 @@
    {
     "n": "memory",
     "t": "j",
+    "omit": true
+   },
+   {
+    "n": "disk",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "disks",
+    "t": "a",
+    "of": "DiskUsage",
     "omit": true
    }
   ],
@@ -1025,6 +1241,11 @@
     "n": "root",
     "t": "r",
     "omit": true
+   },
+   {
+    "n": "failingChecks",
+    "t": "l",
+    "omit": true
    }
   ],
   "LeaseCancel": [
@@ -1254,6 +1475,12 @@
     "n": "pull",
     "t": "o",
     "of": "PullProgress",
+    "omit": true
+   },
+   {
+    "n": "hooks",
+    "t": "o",
+    "of": "HookResults",
     "omit": true
    }
   ],
@@ -1544,6 +1771,12 @@
     "n": "memory",
     "t": "o",
     "of": "MemoryStats"
+   },
+   {
+    "n": "disks",
+    "t": "a",
+    "of": "DiskStats",
+    "omit": true
    }
   ],
   "RolloutHost": [
@@ -1644,6 +1877,11 @@
     "t": "s"
    },
    {
+    "n": "hostGroup",
+    "t": "s",
+    "omit": true
+   },
+   {
     "n": "title",
     "t": "s"
    },
@@ -1711,6 +1949,10 @@
    },
    {
     "n": "ignoreGate",
+    "t": "b"
+   },
+   {
+    "n": "ignoreWindow",
     "t": "b"
    },
    {
@@ -1923,10 +2165,29 @@
     "t": "b"
    }
   ],
+  "WindowSpan": [
+   {
+    "n": "days",
+    "t": "l"
+   },
+   {
+    "n": "start",
+    "t": "s"
+   },
+   {
+    "n": "duration",
+    "t": "j"
+   }
+  ],
   "wireDetail": [
    {
     "n": "name",
     "t": "s"
+   },
+   {
+    "n": "group",
+    "t": "r",
+    "omit": true
    },
    {
     "n": "roles",
@@ -2018,6 +2279,18 @@
     "of": "ActionInfo"
    },
    {
+    "n": "busy",
+    "t": "a",
+    "of": "BusyState",
+    "omit": true
+   },
+   {
+    "n": "checks",
+    "t": "a",
+    "of": "CheckResult",
+    "omit": true
+   },
+   {
     "n": "plan",
     "t": "o",
     "of": "HostPlan"
@@ -2068,6 +2341,11 @@
    {
     "n": "name",
     "t": "s"
+   },
+   {
+    "n": "group",
+    "t": "r",
+    "omit": true
    },
    {
     "n": "roles",
@@ -2158,6 +2436,16 @@
     "of": "ActionInfo"
    },
    {
+    "n": "checksTotal",
+    "t": "n",
+    "omit": true
+   },
+   {
+    "n": "checksFailing",
+    "t": "l",
+    "omit": true
+   },
+   {
     "n": "bootTime",
     "t": "t"
    },
@@ -2165,6 +2453,53 @@
     "n": "unplanned",
     "t": "b",
     "omit": true
+   }
+  ],
+  "wireHostGroup": [
+   {
+    "n": "name",
+    "t": "s"
+   },
+   {
+    "n": "hosts",
+    "t": "n"
+   },
+   {
+    "n": "budget",
+    "t": "o",
+    "of": "Budget"
+   },
+   {
+    "n": "paused",
+    "t": "b"
+   },
+   {
+    "n": "network",
+    "t": "b"
+   },
+   {
+    "n": "windowOpen",
+    "t": "b"
+   },
+   {
+    "n": "windowNext",
+    "t": "t",
+    "omit": true
+   },
+   {
+    "n": "busy",
+    "t": "s",
+    "omit": true
+   },
+   {
+    "n": "settings",
+    "t": "o",
+    "of": "HostGroupSettings"
+   },
+   {
+    "n": "effective",
+    "t": "o",
+    "of": "HostGroupEffective"
    }
   ],
   "wireImage": [

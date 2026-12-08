@@ -152,12 +152,31 @@ export interface Resources {
   };
   /** Bytes; total is 0 when unknown. */
   memory: { total: number; available: number; swapTotal: number; swapUsed: number };
+  /** The writable block-backed filesystems, sorted by mount point; absent from older agents. */
+  disks?: DiskStats[];
+}
+
+/** protocol.DiskStats: one filesystem in bytes, as df counts it; available leaves out the reserved blocks. */
+export interface DiskStats {
+  mount: string;
+  total: number;
+  used: number;
+  available: number;
 }
 
 /** api.HostUsage: a host's resource use in whole percents. */
 export interface HostUsage {
   cpu?: number;
   memory?: number;
+  /** disk is the Use% of the fullest filesystem; disks are all of them. */
+  disk?: number;
+  disks?: DiskUsage[];
+}
+
+/** api.DiskUsage: a filesystem's mount point and Use%. */
+export interface DiskUsage {
+  mount: string;
+  used: number;
 }
 
 /** protocol.ContainerOverride: the override of one managed container, as the host's overrides file states it. */
@@ -351,6 +370,7 @@ export type Phase =
   | 'starting'
   | 'action'
   | 'verifying'
+  | 'restoring'
   | 'done'
   | 'failed';
 
@@ -399,6 +419,33 @@ interface Operation {
   disrupted: boolean;
   /** The image pull in flight while the phase is pulling; older agents omit it. */
   pull?: PullProgress;
+  /** The drain and restore hooks that ran; absent when the lease ran none. Without the full view no output. */
+  hooks?: HookResults;
+}
+
+/** protocol.HookResults: how the drain and restore hooks of a lease ended. */
+export interface HookResults {
+  drain?: ActionRun;
+  restore?: ActionRun;
+}
+
+/** protocol.BusyScope: what a busy check keeps from being disrupted, the host or the other hosts of its group. */
+export type BusyScope = 'host' | 'group';
+
+/** protocol.BusyState: one busy check of a host. reason and error are left out without the full view. */
+export interface BusyState {
+  name: string;
+  busy: boolean;
+  reason?: string;
+  scope: BusyScope;
+  error?: string;
+}
+
+/** protocol.CheckResult: one health check of a host. error is left out without the full view. */
+export interface CheckResult {
+  name: string;
+  healthy: boolean;
+  error?: string;
 }
 
 /**
@@ -575,6 +622,8 @@ export interface Rollout {
   kind: RolloutKind;
   /** unit:<kind>[#<team>]@<hash of the targets> (unit:/<image>@<hash> for unlabelled containers), packages:<key>, reboot, manual:<id>, local:<host>:<hash>. */
   key: string;
+  /** The host group whose hosts the rollout serves; absent for the default host group. */
+  hostGroup?: string;
   title: string;
   /** The kind and team a group rollout moves (no kind: unlabelled containers; no team: staff's, answering to policyImage), and what it moves them to, sorted. */
   containerKind?: ContainerKind;
@@ -603,6 +652,8 @@ export interface Rollout {
   ignoreBudget: boolean;
   /** ignoreGate: a person let the rollout pass a closed network gate; budget, host limit and order still apply. */
   ignoreGate: boolean;
+  /** ignoreWindow: a person let the rollout pass a closed grant window; ignoreBudget does not imply it. */
+  ignoreWindow: boolean;
   canary?: string;
   createdBy: string;
   createdAt: string;
@@ -615,8 +666,11 @@ export interface Rollout {
   policySource?: PolicySource;
 }
 
-/** fleet.PolicySource: policyClients, policyKinds, policyImage, or deploy: every target is an Ansible deploy (always auto). */
-export type PolicySource = 'client' | 'kind' | 'default' | 'deploy';
+/**
+ * fleet.PolicySource: policyClients, policyKinds, policyImage, deploy: every
+ * target is an Ansible deploy (always auto), or group: the host group's policyImage.
+ */
+export type PolicySource = 'client' | 'kind' | 'default' | 'deploy' | 'group';
 
 /** fleet.LeaseState */
 export type LeaseState = 'granted' | 'running' | 'verifying' | 'released' | 'failed' | 'expired' | 'cancelled';
@@ -690,6 +744,8 @@ export interface LeaseBaseline {
   unready?: string;
   /** The component the unreadiness starts at: el, cl, a probed kind or vc; empty when none. */
   root?: ContainerKind;
+  /** The health checks that were not healthy. */
+  failingChecks?: string[];
 }
 
 /** fleet.Lease */
@@ -799,11 +855,30 @@ export interface Settings {
   pauseAfterCanaryImage: boolean;
   pauseAfterCanaryPackages: boolean;
   pauseAfterCanaryReboot: boolean;
+  /** One host of a rollout goes alone until its first success; off, no canary stage and no pause after one. */
+  canary: boolean;
   /** Share (0–1) of the fleet's median peer count a client must have before a slot is released; 0, the default, is off. */
   readyPeerShare: number;
   /** How often the controller looks a tag up at its registry (Go duration). */
   lookupInterval: string;
   paused: boolean;
+  /** When new leases are granted; no spans is always. */
+  grantWindow: GrantWindow;
+}
+
+/** fleet.WindowSpan's day names. */
+export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+/** fleet.WindowSpan: open at start (UTC "HH:MM") on each of days, for duration (Go duration, 15m to 24h). */
+export interface WindowSpan {
+  days: Weekday[];
+  start: string;
+  duration: string;
+}
+
+/** fleet.GrantWindow: a weekly schedule in UTC; no spans is always open. While closed no new lease is granted. */
+export interface GrantWindow {
+  spans?: WindowSpan[];
 }
 
 // --------------------------------------------------------------- scheduler
@@ -818,6 +893,8 @@ export interface RollRequest {
   ignoreBudget: boolean;
   /** ignoreGate passes a closed network gate; budget, host limit and order still apply. */
   ignoreGate?: boolean;
+  /** ignoreWindow passes the host group's closed grant window. */
+  ignoreWindow?: boolean;
   reason: string;
 }
 
@@ -829,6 +906,7 @@ export interface RebootRequest {
   force: boolean;
   ignoreBudget: boolean;
   ignoreGate?: boolean;
+  ignoreWindow?: boolean;
   reason: string;
 }
 
@@ -955,6 +1033,7 @@ export interface HostActionRequest {
   all?: boolean;
   pauseAfterCanary?: boolean;
   ignoreGate?: boolean;
+  ignoreWindow?: boolean;
   reason: string;
 }
 
@@ -993,8 +1072,9 @@ export interface Budget {
  * pulls (maxConcurrentPulls leases with image work are granted or pulling),
  * order and pull (the host waits to pull an image again after a failed pull)
  * clear by themselves; working clears when the operation the host works on
- * without a lease is over; gate clears when the network recovers; the rest
- * needs somebody to act.
+ * without a lease is over; gate clears when the network recovers; window when
+ * the host group's grant window opens; busy when no busy check of the host, or
+ * group-scope one of its group, is busy any more; the rest needs somebody to act.
  */
 export type WaitKind =
   | 'budget'
@@ -1002,6 +1082,8 @@ export type WaitKind =
   | 'pulls'
   | 'order'
   | 'gate'
+  | 'window'
+  | 'busy'
   | 'verb'
   | 'pull'
   | 'halted'
@@ -1046,6 +1128,8 @@ export interface HostPlan {
   reason?: string;
   /** What a host without a lease is not ready for by its last sync ("EL is not reachable"). */
   notReady?: string;
+  /** What keeps the host busy: a busy check of its own, a group-scope one of another host of its group, or such a host that is stale. */
+  busy?: string;
   /** holdRequests are the hold and release-hold directives the host has not answered yet, oldest first. */
   holdRequests?: List<PendingHold>;
 }
@@ -1068,6 +1152,21 @@ export interface DeployWindow {
   armedAt?: string;
 }
 
+/** scheduler.HostGroupPlan: one host group's view. */
+export interface HostGroupPlan {
+  hosts: number;
+  budget: Budget;
+  /** The group's pause setting, its own or the global one it inherits. */
+  paused: boolean;
+  /** The network gate applies to the group. */
+  network: boolean;
+  windowOpen: boolean;
+  /** When the closed grant window opens next; absent while open or when it has no next opening. */
+  windowNext?: string;
+  /** The first busy reason a group-scope check gives the other hosts of the group. */
+  busy?: string;
+}
+
 /** scheduler.Plan */
 export interface Plan {
   computedAt: string;
@@ -1077,6 +1176,81 @@ export interface Plan {
   budget: Budget;
   queue: List<QueueEntry>;
   hosts: Dict<HostPlan>;
+  /** The host groups that have hosts, by name; the default group is "". */
+  hostGroups: Dict<HostGroupPlan>;
+}
+
+/** fleet.HostGroupSettings: what a host group sets itself; an absent setting is the global one. */
+export interface HostGroupSettings {
+  maxUnavailablePercent?: number;
+  maxLeasedPercent?: number;
+  maxIndependentPercent?: number;
+  readyStableFor?: string;
+  readinessTimeout?: string;
+  minPeers?: number;
+  policyImage?: Policy;
+  policyPackages?: Policy;
+  policyReboot?: Policy;
+  /** Per action, merged over the global ones. */
+  actionPolicies?: Record<string, Policy>;
+  pauseAfterCanaryImage?: boolean;
+  pauseAfterCanaryPackages?: boolean;
+  pauseAfterCanaryReboot?: boolean;
+  canary?: boolean;
+  paused?: boolean;
+  /** Set (even without spans: always open) it replaces the global window. */
+  grantWindow?: GrantWindow;
+}
+
+/** The body of PUT /api/v1/host-groups/{group}/settings: the settings it names; null gives one back to the global value. */
+export type HostGroupSettingsPatch = { [K in keyof HostGroupSettings]?: HostGroupSettings[K] | null };
+
+/**
+ * api.HostGroupEffective: what a host group's header shows of its effective
+ * settings. A setting the group's own settings do not name is inherited.
+ */
+export type HostGroupEffective = Pick<
+  Settings,
+  'policyImage' | 'policyPackages' | 'policyReboot' | 'maxLeasedPercent' | 'canary' | 'grantWindow'
+>;
+
+/**
+ * A host group's row on the stream (table g): its plan, its own settings and
+ * what its header shows of the effective ones. A group with settings and no
+ * hosts has a row with an empty plan (hosts 0). windowOpen and windowNext are
+ * the plan's; the page tells open from closed between two plans from the spec.
+ */
+export interface HostGroupRow extends HostGroupPlan {
+  /** The default group is "". */
+  name: string;
+  settings: HostGroupSettings;
+  effective: HostGroupEffective;
+}
+
+/** windowClosed: the group has a grant window and it is closed at now; between two plans it opens by the clock. */
+export function windowClosed(group: HostGroupRow, now: number): boolean {
+  if (!group.effective.grantWindow.spans?.length || group.windowOpen) return false;
+  return group.windowNext === undefined || Date.parse(group.windowNext) > now;
+}
+
+/** The host groups of the stream: every group with hosts or settings of its own, by name. */
+export interface HostGroupRows {
+  groups: List<HostGroupRow>;
+}
+
+/** api.HostGroupView: a host group's settings (GET /api/v1/host-groups, admin). */
+export interface HostGroupView {
+  name: string;
+  settings: HostGroupSettings;
+  /** The global settings with the group's over them. */
+  effective: Settings;
+  /** The kinds of the managed containers of the group's hosts. */
+  kinds: List<ContainerKind>;
+}
+
+/** api.HostGroups: GET /api/v1/host-groups and the answer of PUT /api/v1/host-groups/{group}/settings. */
+export interface HostGroups {
+  groups: List<HostGroupView>;
 }
 
 // ------------------------------------------------------------------- store
@@ -1140,6 +1314,14 @@ export interface Config {
   /** uiScript is a script the UI includes (e.g. a site menu), with its integrity hash. */
   uiScript?: string;
   uiScriptIntegrity?: string;
+  /** The optional features this controller runs. */
+  modules: Modules;
+}
+
+/** api.Modules: network, an Ethereum network is watched (gate, slots, validators); teams, the client teams own containers. */
+export interface Modules {
+  network: boolean;
+  teams: boolean;
 }
 
 /** api.PublicImageRef */
@@ -1294,6 +1476,8 @@ export type ContainerListing = Pick<
  */
 export interface HostListing {
   name: string;
+  /** The host group; absent for the default one. */
+  group?: string;
   roles: List<string>;
   /** The number of validators counted for the host. */
   validators: number;
@@ -1323,6 +1507,9 @@ export interface HostListing {
   /** The kinds of the host's open needs, one entry per need. */
   needs: List<Pick<Need, 'kind'>>;
   plan: HostPlan;
+  /** The number of the host's health checks; checksFailing names those that are not healthy. Host list only. */
+  checksTotal?: number;
+  checksFailing?: List<string>;
 }
 
 /** api.HostSummary: a host in full, as its details carry it. */
@@ -1341,6 +1528,9 @@ export interface HostSummary extends HostListing {
   needs: List<Need>;
   /** The resource use by the last sync; absent before the first and for a login without the full view. */
   resources?: Resources;
+  /** The busy checks as the host reports them; what keeps it busy as the scheduler sees it is plan.busy. */
+  busy?: List<BusyState>;
+  checks?: List<CheckResult>;
 }
 
 /** api.Hosts */
@@ -1710,12 +1900,14 @@ export interface LiveViews {
   plan: Plan;
   rollouts: Rollouts;
   audit: AuditHead;
+  /** The host groups with their settings (table g). */
+  hostGroups: HostGroupRows;
 }
 
 export type LiveView = keyof LiveViews;
 
 /** PRIVATE_VIEWS are the views only the authenticated stream carries. */
-export const PRIVATE_VIEWS: readonly LiveView[] = ['hosts', 'clients', 'plan', 'rollouts', 'audit'];
+export const PRIVATE_VIEWS: readonly LiveView[] = ['hosts', 'clients', 'plan', 'rollouts', 'audit', 'hostGroups'];
 
 /** userapi.PublicLeaseStep: one need of a lease as everybody may see it. */
 export interface PublicLeaseStep {

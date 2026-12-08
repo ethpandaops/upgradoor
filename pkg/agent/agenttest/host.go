@@ -64,8 +64,16 @@ type Host struct {
 
 	failures  map[string]error
 	resources host.Resources
+	// resourcesSet: SetResources was called; samples counts the readings
+	// made before.
+	resourcesSet bool
+	samples      int
 	// action is what RunAction returns; nil runs it with exit code 0.
-	action   *protocol.ActionResult
+	action *protocol.ActionResult
+	// scripts override action and the effect per argv (SetAction).
+	scripts  map[string]actionScript
+	busy     []protocol.BusyState
+	checks   []protocol.CheckResult
 	resolves int
 	// remote, when set, is asked for a tag's digest by every pull.
 	remote func(ctx context.Context, ref string) (string, error)
@@ -555,29 +563,122 @@ func (h *Host) UpgradePackages(ctx context.Context, names []string) error {
 	return nil
 }
 
-// RunAction implements host.Host (op "action", call "action <argv>"). A run
-// that exits 0 installs the security updates outside the blocked set, as
-// unattended-upgrades would.
+// ActionEffect is what a run of RunAction that exits 0 does to the
+// upgradable packages.
+type ActionEffect int
+
+const (
+	// EffectSecurity installs the security updates outside the blocked set,
+	// as unattended-upgrades would; the default.
+	EffectSecurity ActionEffect = iota
+	// EffectUpdates installs every update outside the blocked set.
+	EffectUpdates
+	// EffectNone changes nothing, as a hook.
+	EffectNone
+)
+
+// actionScript is what SetAction set for one argv.
+type actionScript struct {
+	res    *protocol.ActionResult
+	effect ActionEffect
+}
+
+// RunAction implements host.Host (op "action", call "action <argv>"). It
+// returns what SetAction set for argv, else what SetActionResult set; a run
+// that exits 0 then has its ActionEffect.
 func (h *Host) RunAction(ctx context.Context, argv []string, _ time.Duration) protocol.ActionResult {
-	if err := h.begin(ctx, "action", "action "+strings.Join(argv, " ")); err != nil {
+	key := strings.Join(argv, " ")
+
+	if err := h.begin(ctx, "action", "action "+key); err != nil {
 		return protocol.ActionResult{ExitCode: -1, Output: err.Error()}
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	res := protocol.ActionResult{}
-	if h.action != nil {
-		res = *h.action
+	script, ok := h.scripts[key]
+	if !ok {
+		script.res = h.action
 	}
 
-	if res.ExitCode == 0 {
+	res := protocol.ActionResult{}
+	if script.res != nil {
+		res = *script.res
+	}
+
+	if res.ExitCode == 0 && script.effect != EffectNone {
 		h.upgradable = slices.DeleteFunc(h.upgradable, func(u protocol.Upgradable) bool {
-			return u.Security && !u.Blocked
+			return !u.Blocked && (u.Security || script.effect == EffectUpdates)
 		})
 	}
 
 	return res
+}
+
+// SetAction sets what RunAction returns for argv (nil is success) and what
+// a run that exits 0 does.
+func (h *Host) SetAction(argv []string, res *protocol.ActionResult, effect ActionEffect) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.scripts == nil {
+		h.scripts = make(map[string]actionScript, 2)
+	}
+
+	h.scripts[strings.Join(argv, " ")] = actionScript{res: res, effect: effect}
+}
+
+// Busy implements host.Host (call "busy <name>" per entry): what SetBusy set.
+func (h *Host) Busy(ctx context.Context) []protocol.BusyState {
+	return h.busyStates(ctx, "busy ")
+}
+
+// BusyNow implements host.Host (call "busy now <name>" per entry): what
+// SetBusy set.
+func (h *Host) BusyNow(ctx context.Context) []protocol.BusyState {
+	return h.busyStates(ctx, "busy now ")
+}
+
+func (h *Host) busyStates(ctx context.Context, call string) []protocol.BusyState {
+	h.mu.Lock()
+	out := slices.Clone(h.busy)
+	h.mu.Unlock()
+
+	for _, st := range out {
+		_ = h.begin(ctx, "busy", call+st.Name)
+	}
+
+	return out
+}
+
+// SetBusy sets what Busy and BusyNow return.
+func (h *Host) SetBusy(states ...protocol.BusyState) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.busy = slices.Clone(states)
+}
+
+// Checks implements host.Host (call "check <name>" per entry): what
+// SetChecks set.
+func (h *Host) Checks(ctx context.Context) []protocol.CheckResult {
+	h.mu.Lock()
+	out := slices.Clone(h.checks)
+	h.mu.Unlock()
+
+	for _, res := range out {
+		_ = h.begin(ctx, "check", "check "+res.Name)
+	}
+
+	return out
+}
+
+// SetChecks sets what Checks returns.
+func (h *Host) SetChecks(results ...protocol.CheckResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.checks = slices.Clone(results)
 }
 
 // Rescan implements host.Host (op "rescan", call "rescan").
@@ -632,12 +733,29 @@ func (h *Host) Probe(context.Context) protocol.NodeHealth {
 	return protocol.NodeHealth{}
 }
 
-// Resources implements host.Host: what SetResources set.
+// Resources implements host.Host: what SetResources set; until then a
+// reading that jitters and creeps with every call, as a real host's does.
 func (h *Host) Resources(context.Context, []protocol.Container) host.Resources {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return h.resources
+	if h.resourcesSet {
+		return h.resources
+	}
+
+	h.samples++
+	n := uint64(h.samples)
+	busy := 20 + float64(n%4)
+	used := 600<<30 + n<<20
+
+	return host.Resources{Host: protocol.Resources{
+		CPU:    protocol.CPUStats{Cores: 16, Load1: busy / 10, Load5: busy / 10, Load15: busy / 10, Busy: &busy},
+		Memory: protocol.MemoryStats{Total: 64 << 30, Available: 40<<30 + n%2<<28},
+		Disks: []protocol.DiskStats{
+			{Mount: "/", Total: 2 << 40, Used: used, Available: 2<<40 - used - 100<<30},
+			{Mount: "/boot", Total: 1 << 30, Used: 200 << 20, Available: 760 << 20},
+		},
+	}}
 }
 
 // SetResources sets what Resources returns.
@@ -645,7 +763,7 @@ func (h *Host) SetResources(r *host.Resources) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.resources = *r
+	h.resources, h.resourcesSet = *r, true
 }
 
 // Close implements host.Host.

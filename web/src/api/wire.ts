@@ -19,6 +19,7 @@ import {
   type ClientView,
   type Gate,
   type HostDetail,
+  type HostGroupRow,
   type HostPlan,
   type HostListing,
   type Inventory,
@@ -385,6 +386,9 @@ export function buildViews(doc: WireDoc, strings: readonly string[], priv: boole
         deployWindow?: LiveViews['plan']['deployWindow'];
       }>('pl', strings);
 
+      const groups = [...doc.rows<HostGroupRow>('g', strings)].sort(byName);
+      out.hostGroups = { groups };
+
       if (plan) {
         const hosts: Record<string, HostPlan> = {};
         for (const row of hostRows) if (!row.unplanned) hosts[row.name] = row.plan;
@@ -397,6 +401,10 @@ export function buildViews(doc: WireDoc, strings: readonly string[], priv: boole
           budget: plan.budget,
           queue: [...doc.rows<QueueEntry>('q', strings)].sort((a, b) => a.position - b.position),
           hosts,
+          // The plan's groups are those with hosts; a group with settings alone is in hostGroups only.
+          hostGroups: Object.fromEntries(
+            groups.filter(g => g.hosts > 0).map(g => [g.name, without(g, 'name', 'settings', 'effective')])
+          ),
         };
       }
     }

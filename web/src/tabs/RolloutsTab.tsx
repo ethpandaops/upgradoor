@@ -9,6 +9,7 @@ import {
   type RolloutHost,
   type RolloutTarget,
 } from '../api/types';
+import { useApp } from '../appContext';
 import { useActions, type ActionIntent } from '../components/ActionDialog';
 import { ActionRunView, leaseRun } from '../components/ActionRun';
 import { CommandChange } from '../components/CommandChange';
@@ -40,6 +41,7 @@ import {
 } from '../lib/approvals';
 import { useHashSub } from '../hooks/useHashTab';
 import { rolloutActionOf } from '../lib/hostActions';
+import { startNote } from '../lib/timeline';
 import {
   approveIntent,
   approveLeaseIntent,
@@ -47,6 +49,7 @@ import {
   hostsIntent,
   ignoreBudgetIntent,
   ignoreGateIntent,
+  ignoreWindowIntent,
   scopeIntent,
 } from '../lib/intents';
 import {
@@ -592,7 +595,7 @@ function hostProgress(
           <span className="text-faint" title={QUEUE_PLACE_TITLE}>
             {queuePlace(q.position)}:
           </span>{' '}
-          {q.reason}
+          <span title={q.reason}>{startNote(q) ?? q.reason}</span>
         </span>
       );
     }
@@ -666,6 +669,12 @@ export function RolloutCard({
   // A member waits at the closed gate, or for the budget, for this rollout: a person may let it pass.
   const atGate = !r.ignoreGate && !r.ignoreBudget && waitReasons(r, queue, 'gate').length > 0;
   const budgetReasons = r.ignoreBudget || atGate ? [] : waitReasons(r, queue, 'budget');
+  // A member waits for its host group's closed grant window; ignoreBudget does not pass it.
+  const windowReasons = r.ignoreWindow ? [] : waitReasons(r, queue, 'window');
+  const { config } = useApp();
+  // The default group is named only next to other groups.
+  const groupCount = list(useLive('hostGroups').data?.groups).length;
+  const hostGroup = r.hostGroup ?? (groupCount > 1 ? 'default' : undefined);
   const gateApproval = approvableAtGate(r, queue);
   const hostAction = rolloutActionOf(r);
   const { audit } = usePermissions();
@@ -680,6 +689,11 @@ export function RolloutCard({
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs/5">
         <RolloutKindBadge kind={r.kind} />
+        {hostGroup !== undefined && (
+          <Badge tone="neutral" title="The host group whose hosts the rollout serves">
+            group {hostGroup}
+          </Badge>
+        )}
         <h3 className="min-w-0 text-sm/6 font-semibold wrap-anywhere">{r.title}</h3>
         <RolloutStateBadge state={r.state} />
         {r.paused && <Badge tone="warning">{pauseLabel(r.pauseReason)}</Badge>}
@@ -695,6 +709,14 @@ export function RolloutCard({
         {r.ignoreGate && !r.ignoreBudget && (
           <Badge tone="warning" title="Passes a closed network gate; budget, host limit and canary still apply">
             ignores gate
+          </Badge>
+        )}
+        {r.ignoreWindow && (
+          <Badge
+            tone="warning"
+            title="Passes its host group's closed grant window; budget, gate and canary still apply"
+          >
+            ignores window
           </Badge>
         )}
         <HostPips hosts={hosts} held={held} />
@@ -741,6 +763,20 @@ export function RolloutCard({
                 r.team,
                 hostAction,
                 budgetReasons
+              )}
+            />
+          )}
+          {windowReasons.length > 0 && (
+            <IntentAction
+              icon="action"
+              label="Ignore window…"
+              onAction={onAction}
+              intent={ignoreWindowIntent(
+                `Roll outside the grant window: ${r.title}`,
+                r.id,
+                r.team,
+                hostAction,
+                windowReasons
               )}
             />
           )}
@@ -797,7 +833,7 @@ export function RolloutCard({
             {r.pauseAfterCanary && ', pauses after the canary'}
           </span>
         )}
-        {r.team && (
+        {r.team && config.modules.teams && (
           <span>
             team <span className="font-medium text-foreground">{r.team}</span>
           </span>

@@ -128,7 +128,7 @@ describe('SettingsTab', () => {
       'title',
       'Default: every kind inherits'
     );
-    expect(cl).toHaveAttribute('title', 'own policy: manual');
+    expect(cl).toHaveAttribute('title', 'own value: manual');
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => {
@@ -404,5 +404,188 @@ describe('SettingsTab', () => {
     expect(alerts.some(a => /Could not save the settings: .*HTTP 401/.test(a.textContent))).toBe(true);
     expect(within(form).getByLabelText('Ready attestations')).toHaveValue(3);
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it('hides what a module the controller does not run is about', async () => {
+    const h = await createHarness({ mode: 'auth', loggedIn: true, fleet: 'groups' });
+    renderWithApp(<SettingsTab />, h, { network: false, teams: false });
+    const form = await screen.findByRole('form', { name: 'Settings' });
+
+    expect(within(form).queryByRole('region', { name: 'Network gate' })).not.toBeInTheDocument();
+    expect(within(form).queryByLabelText('Max unavailable')).not.toBeInTheDocument();
+    expect(within(form).queryByLabelText('Min peers')).not.toBeInTheDocument();
+    expect(within(form).queryByLabelText('Ready attestations')).not.toBeInTheDocument();
+    expect(within(form).getByLabelText('Max hosts at once')).toBeInTheDocument();
+    // Without teams every kind is a row of its own, and the Clients tab is not mentioned.
+    const images = within(form).getByRole('region', { name: 'Image rollouts' });
+    expect(within(images).queryByRole('table')).not.toBeInTheDocument();
+    expect(within(images).getByRole('combobox', { name: 'Image policy of the kind el' })).toBeInTheDocument();
+    expect(images).not.toHaveTextContent('Clients tab');
+
+    const group = await screen.findByRole('form', { name: 'Settings of the group benchmark-ci' });
+    expect(within(group).queryByLabelText(/^Max unavailable/)).not.toBeInTheDocument();
+    expect(within(group).queryByLabelText(/^Min peers/)).not.toBeInTheDocument();
+    expect(within(group).getByLabelText('Max hosts at once: inherit or own')).toBeInTheDocument();
+  });
+
+  describe('host groups', () => {
+    async function openGroup(name: string) {
+      const h = await createHarness({ mode: 'auth', loggedIn: true, fleet: 'groups' });
+      renderWithApp(<SettingsTab />, h);
+      const user = userEvent.setup();
+      const area = await screen.findByRole('region', { name: 'Host groups' });
+      await user.selectOptions(await within(area).findByRole('combobox', { name: 'Group' }), name);
+      const form = await within(area).findByRole('form', { name: `Settings of the group ${name}` });
+      return { h, user, area, form };
+    }
+    const puts = (h: Awaited<ReturnType<typeof openGroup>>['h']) => h.calls.filter(c => c.method === 'PUT');
+
+    it('lists the named groups, with and without hosts, and not the default one', async () => {
+      const { area } = await openGroup('sync-test-ci');
+      const options = within(within(area).getByRole('combobox', { name: 'Group' })).getAllByRole('option');
+      expect(options.map(o => o.textContent)).toEqual(['benchmark-ci', 'sync-test-ci']);
+    });
+
+    it('shows each setting as its own or inherited, with the value it inherits', async () => {
+      const { form, user } = await openGroup('sync-test-ci');
+
+      // Policy and switch: inherit is a choice next to the own values.
+      const images = within(form).getByRole('combobox', { name: 'Policy: images' });
+      expect(images).toHaveValue('auto');
+      expect(images).toHaveAttribute('title', 'own value: auto');
+      const packages = within(form).getByRole('combobox', { name: 'Policy: packages' });
+      expect(packages).toHaveValue('inherit');
+      expect(packages).toHaveDisplayValue('Inherit · auto');
+      expect(packages.className).toContain('border-dashed');
+      expect(within(form).getByRole('combobox', { name: 'Canary' })).toHaveDisplayValue('Off');
+      expect(within(form).getByRole('combobox', { name: 'Pause group' })).toHaveDisplayValue('Inherit · off');
+
+      // A number: its own value in its input; an inherited one names the value, and own starts from it.
+      expect(within(form).getByLabelText('Max hosts at once')).toHaveValue(50);
+      const independent = within(form).getByRole('combobox', { name: 'Max independent: inherit or own' });
+      expect(independent).toHaveDisplayValue(/^Inherit · \d+(\.\d+)? %$/);
+      expect(within(form).queryByLabelText('Max independent')).not.toBeInTheDocument();
+      await user.selectOptions(independent, 'own');
+      expect(independent).not.toHaveClass('border-dashed');
+      expect(within(form).getByLabelText('Max independent')).toBeInTheDocument();
+      await user.selectOptions(independent, 'inherit');
+      expect(within(form).queryByLabelText('Max independent')).not.toBeInTheDocument();
+
+      // A duration.
+      const stable = within(form).getByRole('combobox', { name: 'Ready stable for: inherit or own' });
+      expect(stable).toHaveDisplayValue('Inherit · 1m');
+      await user.selectOptions(stable, 'own');
+      expect(within(form).getByLabelText('Ready stable for')).toHaveValue('1m');
+
+      // The grant window: its editor while it is its own.
+      const window = within(form).getByRole('combobox', { name: 'Grant window: inherit or own' });
+      expect(window).toHaveDisplayValue('Inherit · always open');
+      expect(within(form).queryByRole('button', { name: 'Add span' })).not.toBeInTheDocument();
+      await user.selectOptions(window, 'own');
+      await user.click(within(form).getByRole('button', { name: 'Add span' }));
+      expect(within(form).getByRole('listitem', { name: 'Span 1' })).toBeInTheDocument();
+
+      // The action policies: each action inherits the global policy, or has its own.
+      const actions = within(form).getByRole('group', { name: 'Action policies' });
+      const prune = await within(actions).findByRole('combobox', { name: 'Policy of the action docker-prune' });
+      expect(prune).toHaveDisplayValue('Inherit · manual');
+      await user.selectOptions(prune, 'auto');
+      expect(prune).toHaveValue('auto');
+    });
+
+    it('saves only what changed, null for a setting given back to the global value', async () => {
+      const { form, h, user } = await openGroup('sync-test-ci');
+
+      await user.selectOptions(
+        within(form).getByRole('combobox', { name: 'Max hosts at once: inherit or own' }),
+        'inherit'
+      );
+      await user.selectOptions(within(form).getByRole('combobox', { name: 'Policy: packages' }), 'manual');
+      await user.selectOptions(within(form).getByRole('combobox', { name: 'Canary' }), 'inherit');
+      const changes = within(form)
+        .getAllByRole('listitem')
+        .filter(li => li.closest('ul')?.getAttribute('aria-label') === 'Changes to save')
+        .map(li => li.textContent);
+      expect(changes).toEqual([
+        'Policy: packages inherit · auto → manual',
+        'Max hosts at once 50 % → inherit · 10 %',
+        'Canary off → inherit · on',
+      ]);
+
+      await user.click(within(form).getByRole('button', { name: 'Save 3 changes' }));
+      await waitFor(() => {
+        expect(puts(h)).toHaveLength(1);
+      });
+      expect(puts(h)[0]?.path).toBe('/api/v1/host-groups/sync-test-ci/settings');
+      expect(puts(h)[0]?.body).toStrictEqual({ policyPackages: 'manual', maxLeasedPercent: null, canary: null });
+      expect(h.controller.data.hostGroupLayers['sync-test-ci']).toStrictEqual({
+        policyImage: 'auto',
+        policyPackages: 'manual',
+      });
+
+      // The answer is the new stored state.
+      const saved = await screen.findByRole('form', { name: 'Settings of the group sync-test-ci' });
+      await waitFor(() => {
+        expect(within(saved).getByRole('status')).toHaveTextContent('No unsaved changes.');
+      });
+      expect(within(saved).getByRole('combobox', { name: 'Policy: packages' })).toHaveValue('manual');
+    });
+
+    it('checks a layer against the global settings it inherits', async () => {
+      const { form, user } = await openGroup('sync-test-ci');
+
+      await user.selectOptions(within(form).getByRole('combobox', { name: 'Ready stable for: inherit or own' }), 'own');
+      const stable = within(form).getByLabelText('Ready stable for');
+      await user.clear(stable);
+      await user.type(stable, '20m');
+      expect(within(rowOf(form, 'Ready stable for')).getByRole('alert')).toHaveTextContent(
+        'must be at most Baseline grace (15m)'
+      );
+      expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled();
+    });
+
+    it('shows what the controller says about a field at that field', async () => {
+      const { form, h, user } = await openGroup('sync-test-ci');
+
+      await user.selectOptions(within(form).getByRole('combobox', { name: 'Min peers: inherit or own' }), 'own');
+      vi.spyOn(h.api, 'putHostGroupSettings').mockRejectedValue(
+        new ApiError(400, 'scheduler: invalid action: minPeers must be at most 5 on this fleet')
+      );
+      await user.click(within(form).getByRole('button', { name: 'Save' }));
+
+      expect(await within(rowOf(form, 'Min peers')).findByRole('alert')).toHaveTextContent(
+        'minPeers must be at most 5 on this fleet'
+      );
+    });
+
+    it('adds a group without hosts by a valid name, stored with its first save', async () => {
+      const { area, h, user } = await openGroup('benchmark-ci');
+
+      const input = within(area).getByLabelText('New group');
+      await user.type(input, '-bad');
+      expect(within(area).getByRole('alert')).toHaveTextContent('The name must start with a letter or digit');
+      expect(within(area).getByRole('button', { name: 'Add group' })).toBeDisabled();
+      await user.clear(input);
+      await user.type(input, 'sync-test-ci');
+      expect(within(area).getByRole('alert')).toHaveTextContent('The name is a group already.');
+
+      await user.clear(input);
+      await user.type(input, 'snapshotter');
+      await user.click(within(area).getByRole('button', { name: 'Add group' }));
+      expect(within(area).getByRole('combobox', { name: 'Group' })).toHaveValue('snapshotter');
+      const form = within(area).getByRole('form', { name: 'Settings of the group snapshotter' });
+      expect(within(form).getByRole('combobox', { name: 'Pause group' })).toHaveValue('inherit');
+
+      await user.selectOptions(within(form).getByRole('combobox', { name: 'Pause group' }), 'true');
+      await user.click(within(form).getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        expect(puts(h)).toHaveLength(1);
+      });
+      expect(puts(h)[0]).toMatchObject({
+        path: '/api/v1/host-groups/snapshotter/settings',
+        body: { paused: true },
+      });
+      expect(h.controller.data.hostGroupLayers.snapshotter).toStrictEqual({ paused: true });
+    });
   });
 });

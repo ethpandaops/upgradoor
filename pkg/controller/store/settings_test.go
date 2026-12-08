@@ -127,6 +127,74 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestHostGroupSettings(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	for _, backend := range backends {
+		t.Run(backend.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := backend.open(t)
+
+			got, err := s.LoadHostGroupSettings(ctx)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+
+			// A value equal to the global one is the group's own.
+			snap := fleet.HostGroupSettings{
+				MaxUnavailablePercent: new(fleet.DefaultSettings().MaxUnavailablePercent),
+				Paused:                new(false),
+				GrantWindow: &fleet.GrantWindow{Spans: []fleet.WindowSpan{
+					{Days: []string{"sat"}, Start: "02:00", Duration: fleet.Duration(2 * time.Hour)},
+				}},
+			}
+			ci := fleet.HostGroupSettings{PolicyImage: new(fleet.PolicyManual)}
+
+			require.NoError(t, s.SaveHostGroupSettings(ctx, "snapshotter", &snap))
+			require.NoError(t, s.SaveHostGroupSettings(ctx, "ci", &ci))
+
+			rows, err := rawDB(t, s).Query(`SELECT key FROM group_settings WHERE grp = 'snapshotter'`)
+			require.NoError(t, err)
+
+			keys := make([]string, 0, 3)
+
+			for rows.Next() {
+				var key string
+
+				require.NoError(t, rows.Scan(&key))
+
+				keys = append(keys, key)
+			}
+
+			require.NoError(t, rows.Err())
+			require.NoError(t, rows.Close())
+			assert.ElementsMatch(t, []string{"maxUnavailablePercent", "paused", "grantWindow"}, keys,
+				"one row per set field")
+
+			got, err = s.LoadHostGroupSettings(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]fleet.HostGroupSettings{"snapshotter": snap, "ci": ci}, got)
+
+			// An empty layer leaves no rows; the other groups stay.
+			require.NoError(t, s.SaveHostGroupSettings(ctx, "snapshotter", &fleet.HostGroupSettings{}))
+
+			got, err = s.LoadHostGroupSettings(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]fleet.HostGroupSettings{"ci": ci}, got)
+
+			require.Error(t, s.SaveHostGroupSettings(ctx, "", &ci), "the default group has no layer")
+
+			_, err = rawDB(t, s).Exec(`INSERT INTO group_settings (grp, key, value) VALUES ('ci', 'leaseTtl', '"1h"')`)
+			require.NoError(t, err)
+
+			_, err = s.LoadHostGroupSettings(ctx)
+			require.Error(t, err, "not a host group setting")
+		})
+	}
+}
+
 // Every row is one SaveSettings wrote: anything else is an error, and the
 // defaults come back with it.
 func TestLoadSettingsRefusesBadRows(t *testing.T) {
@@ -156,7 +224,7 @@ func TestSettingsFieldsCoverEveryField(t *testing.T) {
 
 	defaults := fleet.DefaultSettings()
 
-	fields, err := settingsFields(&defaults)
+	fields, err := encodeFields(&defaults)
 	require.NoError(t, err)
 
 	// Every field of fleet.Settings must have its own key: a field with
@@ -166,7 +234,7 @@ func TestSettingsFieldsCoverEveryField(t *testing.T) {
 		"leaseTtl", "hostStaleAfter", "readinessTimeout", "baselineGrace", "maxConcurrentPulls",
 		"policyImage", "policyPackages", "policyReboot", "paused",
 		"pauseAfterCanaryImage", "pauseAfterCanaryPackages", "pauseAfterCanaryReboot", "readyPeerShare",
-		"lookupInterval",
+		"lookupInterval", "canary", "grantWindow",
 		"policyClients", "policyKinds", "actionPolicies",
 	}, keysOf(fields))
 }

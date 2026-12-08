@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -939,7 +940,11 @@ type streamViews struct {
 	planned  func(host string) bool
 	rollouts *views.Rollouts
 	settings fleet.Settings
-	audit    views.AuditHead
+	// layers are the settings layers of the named host groups.
+	layers map[string]fleet.HostGroupSettings
+	audit  views.AuditHead
+	// teams builds the clients table.
+	teams bool
 }
 
 // streamDocs reads the store once and builds every table from it.
@@ -954,7 +959,13 @@ func (s *Handler) streamDocs(ctx context.Context, st *eventState, details []deta
 		return nil, fmt.Errorf("settings: %w", err)
 	}
 
+	layers, err := s.opts.Scheduler.HostGroupSettings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("host group settings: %w", err)
+	}
+
 	v := &streamViews{
+		layers:       layers,
 		now:          s.now(),
 		publicGate:   s.views.PublicGate(),
 		publicHosts:  views.NewPublicHosts(hosts),
@@ -963,6 +974,7 @@ func (s *Handler) streamDocs(ctx context.Context, st *eventState, details []deta
 		hosts:        make([]views.HostSummary, 0, len(hosts)),
 		statusHashes: make([]string, 0, len(hosts)),
 		settings:     settings,
+		teams:        s.opts.Modules.Teams,
 	}
 
 	if slotErr := s.streamSlots(ctx, v); slotErr != nil {
@@ -1055,7 +1067,10 @@ func (v *streamViews) docs(st *eventState) (public, private, reduced wireDoc, er
 	addImages(pub, &v.images)
 	addSlots(pub, v.slots, nil)
 
-	clients := views.NewClientIndex(v.hosts, &v.settings)
+	var clients *views.ClientIndex
+	if v.teams {
+		clients = views.NewClientIndex(v.hosts, &v.settings)
+	}
 
 	// A login.
 	priv := newDocBuilder(st.private.strings, "")
@@ -1081,8 +1096,8 @@ func (v *streamViews) docs(st *eventState) (public, private, reduced wireDoc, er
 }
 
 // loginDoc puts the tables of an authenticated audience, with the host rows
-// of sums and what access shows of the rest. It returns the host row cache
-// of the build (addHosts).
+// of sums and what access shows of the rest; nil clients leaves their table
+// out. It returns the host row cache of the build (addHosts).
 func (v *streamViews) loginDoc(
 	b *docBuilder, access *views.Access, sums []views.HostSummary, clients *views.ClientIndex,
 	boots map[string]time.Time, rows map[string]cachedHostRow,
@@ -1099,20 +1114,49 @@ func (v *streamViews) loginDoc(
 		Paused: v.plan.Paused, Budget: v.plan.Budget, DeployWindow: v.plan.DeployWindow,
 	})
 
+	addHostGroups(b, v.plan.HostGroups, &v.settings, v.layers)
+
 	for i := range v.plan.Queue {
 		b.add(tableQueue, v.plan.Queue[i])
 	}
 
 	addRollouts(b, access.Rollouts(v.rollouts))
 
-	shown := access.Clients(clients.Views)
-	for i := range shown {
-		b.add(tableClients, shown[i])
+	if clients != nil {
+		shown := access.Clients(clients.Views)
+		for i := range shown {
+			b.add(tableClients, shown[i])
+		}
 	}
 
 	b.one(tableAudit, v.audit)
 
 	return rows
+}
+
+// addHostGroups puts the host groups of the plan and those with a settings
+// layer.
+func addHostGroups(
+	b *docBuilder, plans map[string]scheduler.HostGroupPlan, settings *fleet.Settings,
+	layers map[string]fleet.HostGroupSettings,
+) {
+	names := slices.Collect(maps.Keys(plans))
+	for name := range layers {
+		if _, ok := plans[name]; !ok {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	for _, name := range names {
+		layer := layers[name]
+		effective := settings.For(&layer)
+		b.add(tableHostGroups, wireHostGroup{
+			Name: name, HostGroupPlan: plans[name], Settings: layer,
+			Effective: views.NewHostGroupEffective(&effective),
+		})
+	}
 }
 
 // addImages puts the image references and the digest each points at.

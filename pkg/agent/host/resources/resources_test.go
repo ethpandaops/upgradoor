@@ -53,6 +53,10 @@ func TestSample(t *testing.T) {
 		Total: 16384000 * 1024, Available: 4096000 * 1024, SwapTotal: 2097152 * 1024, SwapUsed: 524288 * 1024,
 	}, first.Host.Memory)
 
+	require.Len(t, first.Host.Disks, 1, "the mount points missing below the test root are left out")
+	assert.Equal(t, "/", first.Host.Disks[0].Mount)
+	assert.Positive(t, first.Host.Disks[0].Total)
+
 	assert.Equal(t, map[string]protocol.ContainerStats{
 		"geth":       {Memory: 2 << 30},
 		"lighthouse": {Memory: 384 << 20, MemoryLimit: 1 << 30},

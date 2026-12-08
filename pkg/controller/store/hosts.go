@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 const hostColumns = `name, cert_hash, roles,
 	first_seen, last_seen, remote_addr, status, inventory_hash,
-	offline, broken, sync_interval, status_hash, unproven`
+	offline, broken, sync_interval, status_hash, unproven, grp`
 
 // RecordSync upserts the host named by the certificate subject. first_seen
 // is kept for a known host. With a nil Request only the identity, last_seen
@@ -53,10 +54,10 @@ func (s *sqliteStore) RecordSync(ctx context.Context, in *HostSync) (*SyncResult
 		var prev storedSync
 
 		txErr := tx.QueryRowContext(ctx, `
-			SELECT cert_hash, roles, remote_addr, status_hash, last_seen
+			SELECT cert_hash, roles, remote_addr, status_hash, last_seen, grp
 			FROM hosts WHERE name = ?`,
 			cert.Subject).Scan(&prev.certHash, &prev.roles,
-			&prev.remoteAddr, &prev.statusHash, &prev.lastSeen)
+			&prev.remoteAddr, &prev.statusHash, &prev.lastSeen, &prev.group)
 		if txErr == nil {
 			result.PreviousSeen = fromMillis(prev.lastSeen)
 		}
@@ -68,6 +69,8 @@ func (s *sqliteStore) RecordSync(ctx context.Context, in *HostSync) (*SyncResult
 			return txErr
 		case prev.certHash != cert.Hash:
 			result.PreviousCertHash = prev.certHash
+			result.PreviousGroup = prev.group
+			result.GroupChanged = prev.group != cert.Group
 		}
 
 		if !result.Created && prev.confirms(in, rolesJSON, statusHash) {
@@ -79,12 +82,13 @@ func (s *sqliteStore) RecordSync(ctx context.Context, in *HostSync) (*SyncResult
 		result.Changed = true
 
 		_, txErr = tx.ExecContext(ctx, `
-			INSERT INTO hosts (name, cert_hash,
+			INSERT INTO hosts (name, cert_hash, grp,
 				roles, first_seen, last_seen, remote_addr, status,
 				status_hash, sync_interval)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(name) DO UPDATE SET
 				cert_hash = excluded.cert_hash,
+				grp = excluded.grp,
 				roles = CASE WHEN excluded.status IS NULL
 					THEN hosts.roles ELSE excluded.roles END,
 				last_seen = excluded.last_seen,
@@ -93,7 +97,7 @@ func (s *sqliteStore) RecordSync(ctx context.Context, in *HostSync) (*SyncResult
 				status_hash = CASE WHEN excluded.status IS NULL
 					THEN hosts.status_hash ELSE excluded.status_hash END,
 				sync_interval = excluded.sync_interval`,
-			cert.Subject, cert.Hash,
+			cert.Subject, cert.Hash, cert.Group,
 			rolesJSON, millis(at), millis(at), in.RemoteAddr, status,
 			statusHash, in.SyncInterval.Milliseconds())
 		if txErr != nil {
@@ -113,8 +117,8 @@ func (s *sqliteStore) RecordSync(ctx context.Context, in *HostSync) (*SyncResult
 
 // storedSync is what RecordSync compares a sync against.
 type storedSync struct {
-	certHash, roles, remoteAddr, statusHash string
-	lastSeen                                int64
+	certHash, roles, remoteAddr, statusHash, group string
+	lastSeen                                       int64
 }
 
 // confirms reports whether the sync only restates the stored row: same
@@ -126,8 +130,8 @@ func (p *storedSync) confirms(in *HostSync, roles, statusHash string) bool {
 
 // confirmSync writes what a confirming sync changes: the time, the asked
 // sync interval and the status, which differs from the stored one only in
-// what the hash leaves out (the clock, the uptime, the probes' heads and
-// peer counts).
+// what the hash leaves out (the clock, the uptime, the resource readings,
+// the probes' heads and peer counts).
 func (s *sqliteStore) confirmSync(
 	ctx context.Context, tx *sql.Tx, in *HostSync, at time.Time, status sql.NullString,
 ) (*fleet.Host, error) {
@@ -160,12 +164,15 @@ func encodeSync(in *HostSync) (roles string, status sql.NullString, hash string,
 		return roles, status, "", nil
 	}
 
-	// The hash leaves out the fields that change on every sync, and the
-	// progress of a pull, which the scheduler's next tick takes over.
+	// The hash leaves out the fields that change on every sync, the
+	// resource readings, and the progress of a pull, which the scheduler's
+	// next tick takes over.
 	steady := *in.Request
 	steady.SentAt, steady.UptimeSeconds = time.Time{}, 0
+	steady.Resources, steady.Containers = protocol.Resources{}, steadyContainers(in.Request.Containers)
 	steady.Node = steadyNode(in.Request.Node)
 	steady.Operation = steadyOperation(in.Request.Operation)
+	steady.Busy, steady.Checks = steadyBusy(in.Request.Busy), steadyChecks(in.Request.Checks)
 
 	raw, err = json.Marshal(&steady)
 	if err != nil {
@@ -207,6 +214,17 @@ func steadyNode(n protocol.NodeHealth) protocol.NodeHealth {
 	return out
 }
 
+// steadyContainers is the containers without their resource use, which
+// nothing but the views reads.
+func steadyContainers(containers []protocol.Container) []protocol.Container {
+	out := slices.Clone(containers)
+	for i := range out {
+		out[i].Stats = nil
+	}
+
+	return out
+}
+
 // steadyOperation is the operation without its update time and pull
 // progress: a pull reports progress every half minute for as long as it runs.
 func steadyOperation(op *protocol.Operation) *protocol.Operation {
@@ -218,6 +236,27 @@ func steadyOperation(op *protocol.Operation) *protocol.Operation {
 	out.UpdatedAt, out.Pull = time.Time{}, nil
 
 	return &out
+}
+
+// steadyBusy is the busy states without their texts: a busy check's reason
+// may change while the host stays busy.
+func steadyBusy(states []protocol.BusyState) []protocol.BusyState {
+	out := slices.Clone(states)
+	for i := range out {
+		out[i].Reason, out[i].Error = "", ""
+	}
+
+	return out
+}
+
+// steadyChecks is the health checks without their error texts.
+func steadyChecks(checks []protocol.CheckResult) []protocol.CheckResult {
+	out := slices.Clone(checks)
+	for i := range out {
+		out[i].Error = ""
+	}
+
+	return out
 }
 
 // GetHost returns one host or ErrNotFound.
@@ -312,7 +351,7 @@ func (s *sqliteStore) scanHost(row rowScanner) (*fleet.Host, error) {
 	err := row.Scan(&host.Name, &host.CertHash, &roles,
 		&firstSeen, &lastSeen, &host.RemoteAddr, &status, &host.InventoryHash,
 		&offline, &broken, &syncInterval,
-		&host.StatusHash, &unproven)
+		&host.StatusHash, &unproven, &host.Group)
 	if err != nil {
 		return nil, err
 	}

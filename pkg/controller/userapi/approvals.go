@@ -13,7 +13,7 @@ import (
 )
 
 // allowApproval authorizes a person's decision on one rollout (resume, which
-// approves, ignore-gate, ignore-budget, approve-lease): the host action on every member of
+// approves, ignore-gate, ignore-budget, ignore-window, approve-lease): the host action on every member of
 // an action rollout (allowActionApproval), or what needScope says.
 func (s *Handler) allowApproval(
 	w http.ResponseWriter, r *http.Request, u *authz.User, rollout string,
@@ -37,6 +37,12 @@ func (s *Handler) handleIgnoreGate(w http.ResponseWriter, r *http.Request, u *au
 // one rollout pass the budget and a closed network gate from now on.
 func (s *Handler) handleIgnoreBudget(w http.ResponseWriter, r *http.Request, u *authz.User) {
 	s.handleRolloutDecision(w, r, u, s.opts.Scheduler.IgnoreBudget)
+}
+
+// handleIgnoreWindow serves POST /api/v1/actions/ignore-window: the leases of
+// one rollout pass its host group's closed grant window from now on.
+func (s *Handler) handleIgnoreWindow(w http.ResponseWriter, r *http.Request, u *authz.User) {
+	s.handleRolloutDecision(w, r, u, s.opts.Scheduler.IgnoreWindow)
 }
 
 // handleRolloutDecision serves a person's decision on one rollout that takes

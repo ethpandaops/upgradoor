@@ -22,9 +22,23 @@ const (
 	prefixAction   = "action:"
 )
 
-// reportedNeeds is what the hosts' observed needs (those without a
-// directive) ask for.
+// prefixHostGroup starts the key of a rollout of a named host group.
+const prefixHostGroup = "hg:"
+
+// scopedKey is the key of a rollout of a host group: the key itself in the
+// default host group, prefixed with the group in a named one.
+func scopedKey(hostGroup, key string) string {
+	if hostGroup == "" {
+		return key
+	}
+
+	return prefixHostGroup + hostGroup + "/" + key
+}
+
+// reportedNeeds is what the observed needs (those without a directive) of
+// one host group's hosts ask for.
 type reportedNeeds struct {
+	hg *hostGroup
 	// groups are the targets of the rollout units, by UnitName.
 	groups   map[string]*groupTarget
 	packages map[string][]protocol.PackageChange
@@ -226,11 +240,13 @@ func (p *pass) settleAnswer(d *fleet.Directive) {
 // syncRollouts supersedes, opens, updates membership of and completes
 // rollouts from the needs the hosts report.
 func (p *pass) syncRollouts() {
-	rep := p.reported()
+	for _, name := range p.hostGroupNames {
+		rep := p.reported(p.hostGroups[name])
 
-	p.supersede(rep)
+		p.supersede(rep)
 
-	p.open(rep)
+		p.open(rep)
+	}
 
 	p.assignNeeds()
 
@@ -280,12 +296,14 @@ func (p *pass) drop(r *fleet.Rollout) {
 // and is still open, when the setting of the kind it serves asks for it. It
 // is the pause a person sets (Rollout.Paused), with a reason of its own, and a
 // person's resume lifts it. A rollout has one first success, so it is paused
-// once; a forced rollout has no canary, and one that a person paused already
-// stays as it is.
+// once; a forced rollout and one of a host group without canary have no
+// canary, and one that a person paused already stays as it is.
 func (p *pass) pauseAfterCanary(r *fleet.Rollout) {
 	l := p.first[r.ID]
-	if l == nil || r.Force || r.Paused || r.State.Terminal() ||
-		(!r.PauseAfterCanary && !p.set.PauseAfterCanaryFor(p.servedKind(r))) {
+	set := p.rolloutSettings(r)
+
+	if l == nil || r.Force || r.Paused || r.State.Terminal() || !set.Canary ||
+		(!r.PauseAfterCanary && !set.PauseAfterCanaryFor(p.servedKind(r))) {
 		return
 	}
 
@@ -338,23 +356,22 @@ func (p *pass) openKeys() map[string]bool {
 	return keys
 }
 
-// reported collects the observed needs of all hosts.
-func (p *pass) reported() *reportedNeeds {
+// reported collects the observed needs of a host group's hosts.
+func (p *pass) reported(hg *hostGroup) *reportedNeeds {
 	rep := &reportedNeeds{
+		hg:       hg,
 		groups:   make(map[string]*groupTarget, 4),
 		packages: make(map[string][]protocol.PackageChange, 2),
 		local:    make(map[string][]protocol.Need, 2),
 		actions:  make(map[string]bool, 1),
 	}
 
-	for _, name := range p.names {
-		hv := p.hosts[name]
-
+	for _, hv := range hg.hosts {
 		for _, n := range hv.needs() {
 			switch {
 			case n.DirectiveID != "":
 			case isLocal(&n):
-				rep.local[name] = append(rep.local[name], n)
+				rep.local[hv.h.Name] = append(rep.local[hv.h.Name], n)
 			case isGroupNeed(&n):
 				rep.group(&n, registryChecked(hv.h, n.Container()))
 			case n.Kind == protocol.NeedPackages && n.Packages != nil:
@@ -407,12 +424,12 @@ func registryChecked(h *fleet.Host, container string) time.Time {
 	return time.Time{}
 }
 
-// supersede closes group rollouts whose group the hosts ask something else
-// of, and packages rollouts whose key nobody reports while another key
-// exists.
+// supersede closes the host group's group rollouts whose group the hosts ask
+// something else of, and packages rollouts whose packages nobody reports
+// while others are.
 func (p *pass) supersede(rep *reportedNeeds) {
 	for _, r := range p.rollouts {
-		if r.State.Terminal() {
+		if r.State.Terminal() || r.HostGroup != rep.hg.name {
 			continue
 		}
 
@@ -420,7 +437,7 @@ func (p *pass) supersede(rep *reportedNeeds) {
 		case fleet.RolloutGroup:
 			p.supersedeGroup(r, rep)
 		case fleet.RolloutPackages:
-			if _, ok := rep.packages[strings.TrimPrefix(r.Key, prefixPackages)]; !ok && len(rep.packages) > 0 {
+			if _, ok := rep.packages[protocol.PackagesKey(r.Packages)]; !ok && len(rep.packages) > 0 {
 				p.closeRollout(r, fleet.RolloutSuperseded, "newer package versions appeared")
 			}
 		case fleet.RolloutLocal:
@@ -455,7 +472,7 @@ func (p *pass) supersedeLocal(r *fleet.Rollout, rep *reportedNeeds) {
 	switch {
 	case len(needs) == 0:
 		p.closeRollout(r, fleet.RolloutSuperseded, "the host no longer asks for it")
-	case localKey(m.Host, needs) != r.Key:
+	case scopedKey(r.HostGroup, localKey(m.Host, needs)) != r.Key:
 		p.closeRollout(r, fleet.RolloutSuperseded, "the host asks for something else now")
 	}
 }
@@ -477,11 +494,15 @@ func (p *pass) closeRollout(r *fleet.Rollout, state fleet.RolloutState, reason s
 	p.record("rollout."+string(state), r.ID, map[string]any{keyKey: r.Key, keyReason: reason})
 }
 
-// open creates a rollout for every reported cause that has none.
+// open creates a rollout of the host group for every reported cause that
+// has none.
 func (p *pass) open(rep *reportedNeeds) {
 	openKeys := p.openKeys()
 
 	add := func(r *fleet.Rollout) {
+		r.HostGroup = rep.hg.name
+		r.Key = scopedKey(r.HostGroup, r.Key)
+
 		if openKeys[r.Key] || p.w.AbortedKeys[r.Key] {
 			return
 		}
@@ -504,7 +525,7 @@ func (p *pass) open(rep *reportedNeeds) {
 	openGroups := make(map[string]bool, len(rep.groups))
 
 	for _, r := range p.rollouts {
-		if r.Kind == fleet.RolloutGroup && !r.State.Terminal() {
+		if r.Kind == fleet.RolloutGroup && !r.State.Terminal() && r.HostGroup == rep.hg.name {
 			openGroups[rolloutGroupName(r)] = true
 		}
 	}
@@ -543,10 +564,12 @@ func (p *pass) open(rep *reportedNeeds) {
 	}
 }
 
-// assignNeeds sorts every reported need to the open rollout it belongs to.
+// assignNeeds sorts every reported need to the open rollout it belongs to,
+// one of the host's host group.
 func (p *pass) assignNeeds() {
 	byKey := make(map[string]*fleet.Rollout, len(p.rollouts))
-	byGroup := make(map[string]*fleet.Rollout, len(p.rollouts))
+	// byGroup holds the group rollouts by host group and unit name.
+	byGroup := make(map[string]map[string]*fleet.Rollout, len(p.hostGroups))
 
 	for _, r := range p.rollouts {
 		if r.State.Terminal() {
@@ -556,7 +579,11 @@ func (p *pass) assignNeeds() {
 		byKey[r.Key] = r
 
 		if r.Kind == fleet.RolloutGroup {
-			byGroup[rolloutGroupName(r)] = r
+			if byGroup[r.HostGroup] == nil {
+				byGroup[r.HostGroup] = make(map[string]*fleet.Rollout, 4)
+			}
+
+			byGroup[r.HostGroup][rolloutGroupName(r)] = r
 		}
 	}
 
@@ -569,7 +596,8 @@ func (p *pass) assignNeeds() {
 	}
 
 	for _, name := range p.names {
-		all := p.hosts[name].needs()
+		hv := p.hosts[name]
+		all := hv.needs()
 		local := make([]protocol.Need, 0, 2)
 
 		for i := range all {
@@ -578,20 +606,22 @@ func (p *pass) assignNeeds() {
 			}
 		}
 
-		p.assignGroupNeeds(name, all, byGroup)
+		p.assignGroupNeeds(name, all, byGroup[hv.g.name])
 
 		for _, n := range all {
 			if isGroupNeed(&n) {
 				continue
 			}
 
-			r := byKey[needKey(&n)]
+			var r *fleet.Rollout
 
 			switch {
 			case n.DirectiveID != "":
 				r = p.rolloutByID[manual[n.DirectiveID]]
 			case isLocal(&n):
-				r = byKey[localKey(name, local)]
+				r = byKey[scopedKey(hv.g.name, localKey(name, local))]
+			default:
+				r = byKey[scopedKey(hv.g.name, needKey(&n))]
 			}
 
 			if r == nil || r.State.Terminal() {
@@ -603,8 +633,8 @@ func (p *pass) assignNeeds() {
 	}
 }
 
-// syncMembers updates the members of one open rollout. It reports whether
-// a member left the rollout.
+// syncMembers updates the members of one open rollout; only hosts of its
+// host group join. It reports whether a member left the rollout.
 func (p *pass) syncMembers(r *fleet.Rollout) bool {
 	needs := p.needs[r.ID]
 
@@ -630,12 +660,17 @@ func (p *pass) syncMembers(r *fleet.Rollout) bool {
 
 	joined := make([]fleet.RolloutHost, 0, 4)
 
-	for _, name := range p.names {
+	var candidates []*hostView
+	if hg := p.hostGroups[r.HostGroup]; hg != nil {
+		candidates = hg.hosts
+	}
+
+	for _, hv := range candidates {
+		name := hv.h.Name
 		if p.member(r, name) != nil {
 			continue
 		}
 
-		hv := p.hosts[name]
 		m := fleet.RolloutHost{Host: name, UpdatedAt: p.now}
 
 		switch {
@@ -690,15 +725,18 @@ func (p *pass) stages(r *fleet.Rollout) {
 // from the rollout with its need) is replaced by the next candidate.
 // There is no new canary in a forced rollout, in a rollout with a single
 // member, after the first success, and while a member whose host is broken is
-// still to be served. A host that is broken is never chosen.
+// still to be served. A host that is broken is never chosen. A rollout of a
+// host group without canary has none at all.
 func (p *pass) pickCanary(r *fleet.Rollout) {
-	if c := p.member(r, r.Canary); c != nil && !r.Force && p.keepsCanary(r, c) {
+	canary := p.rolloutSettings(r).Canary
+
+	if c := p.member(r, r.Canary); c != nil && !r.Force && canary && p.keepsCanary(r, c) {
 		return
 	}
 
 	r.Canary = ""
 
-	if r.Force || p.succeeded(r) || p.brokenAwaited(r) != nil {
+	if r.Force || !canary || p.succeeded(r) || p.brokenAwaited(r) != nil {
 		return
 	}
 
@@ -794,7 +832,7 @@ func (p *pass) servable(r *fleet.Rollout, m *fleet.RolloutHost) bool {
 
 	switch m.State {
 	case fleet.HostPending:
-		return !hv.held && !hv.stale && slices.ContainsFunc(p.needs[r.ID][m.Host],
+		return !hv.held && !hv.stale && hv.busy == "" && slices.ContainsFunc(p.needs[r.ID][m.Host],
 			func(n protocol.Need) bool { return hv.allows(n.Kind.Verb()) })
 	case fleet.HostExpected:
 		return p.blockingExpected(r, m)
@@ -838,7 +876,7 @@ func (p *pass) canaryBefore(r *fleet.Rollout, a, b *fleet.RolloutHost) bool {
 			return k
 		}
 
-		if !p.budgetBefore().fits(hv.live) {
+		if !p.budgetBefore(hv.g).fits(hv.live) {
 			k.overBudget = 1
 		}
 
@@ -1025,7 +1063,7 @@ func runsImage(r *fleet.Rollout, hv *hostView) bool {
 // be the canary), and it keeps the rollout open.
 func (p *pass) blockingExpected(r *fleet.Rollout, m *fleet.RolloutHost) bool {
 	hv := p.hosts[m.Host]
-	if hv == nil || hv.held || hv.stale {
+	if hv == nil || hv.held || hv.stale || hv.busy != "" {
 		return false
 	}
 

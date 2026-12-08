@@ -18,7 +18,9 @@ import type {
   ContainerOverride,
   ContainerStats,
   ContainerKind,
+  DiskStats,
   HostDetail,
+  HostGroupSettings,
   Lease,
   Need,
   Package,
@@ -332,6 +334,8 @@ export interface MockData {
   sshLogins: SSHLoginGroup[];
   settings: Settings;
   defaults: Settings;
+  /** hostGroupLayers are the settings of the named host groups (fleet.HostGroupSettings), by group. */
+  hostGroupLayers: Record<string, HostGroupSettings>;
   gateFailing: boolean;
   /** deployWindow is the initial deployment window (fleet.DeployWindowState), in ms. */
   deployWindow: { startedAt: number; armedAt?: number };
@@ -366,9 +370,11 @@ export function defaultSettings(): Settings {
     pauseAfterCanaryImage: false,
     pauseAfterCanaryPackages: false,
     pauseAfterCanaryReboot: false,
+    canary: true,
     readyPeerShare: 0,
     lookupInterval: '5m0s',
     paused: false,
+    grantWindow: {},
   };
 }
 
@@ -773,7 +779,9 @@ const GIB = 2 ** 30;
 /**
  * hostResources is a host's resource use: most hosts are comfortable, every
  * eleventh is busy and every thirteenth is short of memory, so the fleet
- * summary and the colours have something to show.
+ * summary and the colours have something to show. Every host has a root
+ * filesystem with /boot and /boot/efi, every fifth an LVM /data, and one root
+ * is nearly full.
  */
 function hostResources(host: string, index: number): Resources {
   const cores = [8, 16, 32][hash(`cores/${host}`) % 3] ?? 16;
@@ -791,7 +799,23 @@ function hostResources(host: string, index: number): Resources {
       swapTotal,
       swapUsed: swapTotal > 0 ? Math.round(swapTotal * (memShare > 0.9 ? 0.6 : 0.02)) : 0,
     },
+    disks: [
+      disk(
+        '/',
+        ([1800, 3600, 7200][hash(`disk/${host}`) % 3] ?? 3600) * GIB,
+        index === 3 ? 0.93 : 0.2 + (hash(`du/${host}`) % 40) / 100
+      ),
+      disk('/boot', GIB, 0.21),
+      disk('/boot/efi', GIB / 2, 0.01),
+      ...(index % 5 === 1 ? [disk('/data', 8192 * GIB, 0.45 + (hash(`data/${host}`) % 30) / 100)] : []),
+    ],
   };
+}
+
+/** disk is a filesystem with share of its size used and 5% reserved, as ext4 keeps it. */
+function disk(mount: string, total: number, share: number): DiskStats {
+  const used = Math.round(total * share);
+  return { mount, total, used, available: Math.max(0, Math.round(total * 0.95) - used) };
 }
 
 /** containerStats is a running managed container's share of its host: the EL takes the most. */
@@ -845,8 +869,11 @@ function member(
 }
 
 /** buildMockData creates the fixture, with every time relative to `now`. */
-/** The fleets of the mock: the fixture's two dozen hosts, the same with nothing going on, or three hundred in a rolling update. */
-export type MockFleet = 'small' | 'quiet' | 'large' | 'huge';
+/**
+ * The fleets of the mock: the fixture's two dozen hosts, the same with nothing going on, three hundred in a rolling
+ * update, or the small fleet with a second host group (groups).
+ */
+export type MockFleet = 'small' | 'quiet' | 'large' | 'huge' | 'groups';
 
 export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'small'): MockData {
   const at = (secondsAgo: number) => new Date(now - secondsAgo * 1000).toISOString();
@@ -956,6 +983,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       canary: 'lighthouse-geth-1',
       createdBy: 'scheduler',
       createdAt: at(47 * 60),
@@ -984,6 +1012,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       canary: 'nimbus-nethermind-1',
       createdBy: 'scheduler',
       createdAt: at(3 * 3600 + 12 * 60),
@@ -1012,6 +1041,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       canary: 'grandine-erigon-1',
       createdBy: 'scheduler',
       createdAt: at(95 * 60),
@@ -1030,6 +1060,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       createdBy: 'scheduler',
       createdAt: at(6 * 3600),
       updatedAt: at(5 * 3600),
@@ -1046,6 +1077,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       canary: 'lodestar-reth-1',
       createdBy: 'scheduler',
       createdAt: at(26 * 3600),
@@ -1072,6 +1104,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       canary: 'grandine-erigon-1',
       createdBy: 'scheduler',
       createdAt: at(3 * 86400 + 5 * 3600),
@@ -1093,6 +1126,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       createdBy: 'scheduler',
       createdAt: at(2 * 86400 + 40 * 60),
       updatedAt: at(2 * 86400),
@@ -1114,6 +1148,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       createdBy: 'scheduler',
       createdAt: at(2 * 86400 + 3 * 3600),
       updatedAt: at(2 * 86400 + 40 * 60),
@@ -1130,6 +1165,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       canary: 'lighthouse-geth-1',
       createdBy: 'scheduler',
       createdAt: at(4 * 86400),
@@ -1157,6 +1193,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       force: false,
       ignoreBudget: false,
       ignoreGate: false,
+      ignoreWindow: false,
       createdBy: 'alice@example.org',
       createdAt: at(5 * 86400),
       updatedAt: at(5 * 86400 - 240),
@@ -1411,6 +1448,7 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
       policyClients: { el: { besu: 'manual' } },
     },
     defaults,
+    hostGroupLayers: fleet === 'groups' ? hostGroups(hosts) : {},
     gateFailing: false,
     // The quiet fleet is a fresh devnet in its initial deployment window; the others were armed long ago.
     deployWindow:
@@ -1422,6 +1460,30 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
         ? largeFleet(now, hosts, seenAgo, leases, fleet === 'huge' ? HUGE_FLEET_HOSTS : LARGE_FLEET_HOSTS)
         : new Map<string, [number, number][]>(),
     seq: 1000,
+  };
+}
+
+/**
+ * hostGroups puts tooling-1 into the host group sync-test-ci, busy with a CI job and with a failing health check,
+ * and returns the settings of that group and of benchmark-ci, a group without hosts.
+ */
+function hostGroups(hosts: Map<string, HostDetail>): Record<string, HostGroupSettings> {
+  const runner = hosts.get('tooling-1');
+  if (runner) {
+    runner.group = 'sync-test-ci';
+    runner.busy = [{ name: 'ci-job', busy: true, reason: 'job 4711 running', scope: 'host' }];
+    runner.checks = [
+      { name: 'disk', healthy: false, error: '92% used' },
+      { name: 'runner', healthy: true },
+    ];
+  }
+
+  return {
+    'sync-test-ci': { policyImage: 'auto', maxLeasedPercent: 50, canary: false },
+    'benchmark-ci': {
+      paused: true,
+      grantWindow: { spans: [{ days: ['sat'], start: '02:00', duration: '4h0m0s' }] },
+    },
   };
 }
 

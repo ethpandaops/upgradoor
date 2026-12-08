@@ -2,6 +2,8 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
+import { list } from '../api/types';
+import { setKept } from '../hooks/useKept';
 import { shortDigest } from '../lib/format';
 import { LIGHTHOUSE_IMAGE, currentDigest } from '../mock/fixture';
 import { createHarness, renderWithApp, PRIMARY } from '../test/harness';
@@ -17,7 +19,7 @@ const PUBLIC_COLUMNS = [
   'CL digest',
   'State',
 ];
-const PRIVATE_COLUMNS = ['Reason', 'Attesting', 'CPU', 'Memory', 'Kernel', 'Uptime', 'Updates', 'Seen'];
+const PRIVATE_COLUMNS = ['Reason', 'Attesting', 'CPU', 'Memory', 'Disk', 'Kernel', 'Uptime', 'Updates', 'Seen'];
 
 function columnNames(table: HTMLElement): string[] {
   return within(table)
@@ -163,6 +165,41 @@ describe('HostsTab, logged in', () => {
 
     await user.click(cpu);
     expect(screen.getByRole('searchbox', { name: 'Filter hosts' })).toHaveValue('');
+  });
+
+  it('shows the fullest filesystem, the others in a tooltip, and sums up the disks of the fleet', async () => {
+    const user = userEvent.setup();
+    const h = await createHarness({ mode: 'auth', loggedIn: true });
+    const older = h.controller.data.hosts.get('prysm-geth-1');
+    if (older?.resources) delete older.resources.disks;
+    renderWithApp(<HostsTab />, h);
+    const table = await screen.findByRole('table', { name: 'Hosts' });
+    await within(table).findByRole('columnheader', { name: /Disk/ });
+
+    const tiles = await screen.findByRole('group', { name: 'Fleet resources' });
+    const disk = within(tiles).getByRole('button', { name: /^Disk/ });
+    expect(disk).toHaveTextContent(/worst\s*\S+\s*\/\s*98%/);
+    expect(disk).toHaveTextContent(/1 ≥90%/);
+
+    // An agent that reports no disks yet.
+    expect(within(rowOf(table, 'prysm-geth-1')).queryByRole('meter', { name: /^Disk of / })).toBeNull();
+
+    // A host with a data volume: its fullest filesystem, and the others behind "+3".
+    const meters = within(table).getAllByRole('meter', { name: /^Disk of / });
+    const more = meters.map(m => m.parentElement?.parentElement).find(cell => cell?.textContent.includes('+3'));
+    expect(more?.getAttribute('title')).toMatch(/^\/ {2}\d+%\n\/boot {2}23%\n\/boot\/efi {2}2%\n\/data {2}\d+%$/);
+
+    await user.click(within(within(table).getByRole('columnheader', { name: /Disk/ })).getByRole('button'));
+    await user.click(within(within(table).getByRole('columnheader', { name: /Disk/ })).getByRole('button'));
+    const first = within(table).getAllByRole('row')[1];
+    expect(within(first as HTMLElement).getByRole('meter', { name: /^Disk of / })).toHaveAttribute(
+      'aria-valuenow',
+      '98'
+    );
+
+    const filter = screen.getByRole('searchbox', { name: 'Filter hosts' });
+    await user.type(filter, 'disk>=90');
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
   });
 
   it('shows a login without details no resource use', async () => {
@@ -475,5 +512,158 @@ describe('HostsTab, host actions on the selection', () => {
       ignoreGate: true,
       reason: '',
     });
+  });
+});
+
+describe('HostsTab, host groups', () => {
+  const GENERIC_COLUMNS = [
+    'Host',
+    'State',
+    'Reason',
+    'Busy',
+    'Checks',
+    'CPU',
+    'Memory',
+    'Disk',
+    'Kernel',
+    'Uptime',
+    'Updates',
+    'Seen',
+  ];
+
+  async function renderGroups() {
+    const h = await createHarness({ mode: 'open', fleet: 'groups' });
+    const rpc = h.controller.data.hosts.get('rpc-1');
+    if (rpc) {
+      rpc.busy = [{ name: 'snapshot', busy: true, reason: 'snapshot due', scope: 'host' }];
+      rpc.checks = [{ name: 'sync', healthy: false, error: 'behind' }];
+    }
+    renderWithApp(<HostsTab />, h);
+    const ci = await screen.findByRole('table', { name: 'Hosts of sync-test-ci' });
+    const devnet = screen.getByRole('table', { name: 'Hosts of mock-devnet-0' });
+    await within(devnet).findByRole('columnheader', { name: /Kernel/ });
+    return { h, ci, devnet };
+  }
+
+  it('has a section per group with hosts, the default group first, each with its column set', async () => {
+    const { ci, devnet } = await renderGroups();
+
+    expect(screen.getAllByRole('region').map(r => r.getAttribute('aria-label'))).toEqual([
+      'Host group mock-devnet-0',
+      'Host group sync-test-ci',
+    ]);
+    expect(columnNames(devnet)).toEqual([...PUBLIC_COLUMNS, ...PRIVATE_COLUMNS]);
+    expect(columnNames(ci)).toEqual(GENERIC_COLUMNS);
+
+    const runner = rowOf(ci, 'tooling-1');
+    expect(runner).toHaveTextContent('ci-job: job 4711 running');
+    expect(within(runner).getByTitle('1 of 2 failing: disk')).toHaveTextContent(/^disk$/);
+
+    // A node group shows busy and failing checks as badges in the State cell.
+    const rpc = rowOf(devnet, 'rpc-1');
+    expect(within(rpc).getByText('busy')).toHaveAttribute('title', 'Busy: snapshot: snapshot due');
+    expect(within(rpc).getByText('1 check failing')).toHaveAttribute('title', 'Failing checks: sync');
+
+    const header = screen.getByRole('region', { name: 'Host group sync-test-ci' });
+    expect(within(header).getByRole('button', { name: 'sync-test-ci' })).toHaveAttribute('aria-expanded', 'true');
+    expect(header).toHaveTextContent('1 host');
+    expect(within(header).getByText('image: auto')).toBeInTheDocument();
+    expect(within(header).getByText(/^packages: inherit · (auto|manual)$/)).toBeInTheDocument();
+    expect(within(header).getByText('50% at once')).toBeInTheDocument();
+    expect(within(header).getByText('canary off')).toBeInTheDocument();
+    // The default group is the global settings: nothing is inherited.
+    expect(screen.getByRole('region', { name: 'Host group mock-devnet-0' })).not.toHaveTextContent('inherit');
+  });
+
+  it('filters and folds sections, selects per section, and steps the drawer across sections', async () => {
+    const user = userEvent.setup();
+    await renderGroups();
+    const filter = screen.getByRole('searchbox', { name: 'Filter hosts' });
+
+    await user.type(filter, 'sync-test');
+    expect(screen.getAllByRole('region').map(r => r.getAttribute('aria-label'))).toEqual(['Host group sync-test-ci']);
+    await user.clear(filter);
+    await user.type(filter, 'no-such-host');
+    expect(screen.queryAllByRole('region')).toHaveLength(0);
+    expect(screen.getByText(/No host matches/)).toBeInTheDocument();
+    await user.clear(filter);
+
+    const bulk = screen.getByRole('group', { name: 'Actions on the selected hosts' });
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Select all hosts of sync-test-ci the filter shows, on every page' })
+    );
+    expect(bulk).toHaveTextContent('1 host selected');
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts the filter shows, on every page' }));
+    expect(bulk).toHaveTextContent('24 hosts selected');
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Select all hosts of mock-devnet-0 the filter shows, on every page' })
+    );
+    expect(bulk).toHaveTextContent('1 host selected');
+
+    // The drawer steps from the last host of one section to the first of the next.
+    // Sections that come back are new tables.
+    const devnet = screen.getByRole('table', { name: 'Hosts of mock-devnet-0' });
+    await user.click(within(devnet).getByRole('button', { name: 'Open teku-reth-1' }));
+    await screen.findByRole('complementary', { name: 'Host teku-reth-1' });
+    await user.keyboard('{ArrowDown}');
+    expect(await screen.findByRole('complementary', { name: 'Host tooling-1' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // A folded section keeps its header and leaves the drawer's order.
+    const fold = screen.getByRole('button', { name: 'mock-devnet-0' });
+    await user.click(fold);
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('table', { name: 'Hosts of mock-devnet-0' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Open tooling-1' }));
+    await screen.findByRole('complementary', { name: 'Host tooling-1' });
+    await user.keyboard('{ArrowUp}');
+    expect(screen.getByRole('complementary', { name: 'Host tooling-1' })).toBeInTheDocument();
+  });
+
+  it('unfolds the section of a host the URL opens, so the drawer steps through it', async () => {
+    const user = userEvent.setup();
+    setKept('hosts.collapsed', new Set(['']));
+    window.history.replaceState(null, '', '/?host=teku-reth-1');
+    await renderGroups();
+
+    expect(screen.getByRole('button', { name: 'mock-devnet-0' })).toHaveAttribute('aria-expanded', 'true');
+    await screen.findByRole('complementary', { name: 'Host teku-reth-1' });
+    await user.keyboard('{ArrowDown}');
+    expect(await screen.findByRole('complementary', { name: 'Host tooling-1' })).toBeInTheDocument();
+  });
+
+  it('has no section chrome with the default group alone', async () => {
+    const h = await createHarness({ mode: 'open' });
+    renderWithApp(<HostsTab />, h);
+    await screen.findByRole('table', { name: 'Hosts' });
+
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+  });
+});
+
+describe('HostsTab, controller modules', () => {
+  it('has no Attesting column without a network', async () => {
+    const h = await createHarness({ mode: 'open' });
+    renderWithApp(<HostsTab />, h, { network: false, teams: true });
+    const table = await screen.findByRole('table', { name: 'Hosts' });
+    await within(table).findByRole('columnheader', { name: /Kernel/ });
+
+    expect(columnNames(table)).not.toContain('Attesting');
+  });
+
+  it('names the owners of other containers only with teams', async () => {
+    for (const teams of [true, false]) {
+      const h = await createHarness({ mode: 'open' });
+      const rpc = h.controller.data.hosts.get('rpc-1');
+      const el = list(rpc?.containers).find(c => c.kind === 'el');
+      if (rpc && el)
+        rpc.containers = [...list(rpc.containers), { ...el, name: 'mev-boost', kind: 'mev', team: 'flashbots' }];
+      const { unmount } = renderWithApp(<HostsTab />, h, { network: true, teams });
+      const table = await screen.findByRole('table', { name: 'Hosts' });
+      await within(table).findByRole('columnheader', { name: /Kernel/ });
+
+      expect(within(rowOf(table, 'rpc-1')).queryAllByTitle(/^Owner: /)).toHaveLength(teams ? 1 : 0);
+      unmount();
+    }
   });
 });

@@ -70,6 +70,10 @@ type Record struct {
 	Touched []string `json:"touched,omitempty"`
 	// RebootIssuedAt is when the rebooting phase was entered.
 	RebootIssuedAt time.Time `json:"rebootIssuedAt,omitzero"`
+	// DrainStarted: the drain hook was started, or with only a restore hook
+	// the first disruptive step was reached; the restore hook is owed until
+	// Operation.Hooks.Restore is set.
+	DrainStarted bool `json:"drainStarted,omitempty"`
 }
 
 // Reported is the operation the sync reports; nil while the lease is neither
@@ -497,6 +501,11 @@ func (r *Record) clone() *Record {
 	if r.Operation.Pull != nil {
 		pull := *r.Operation.Pull
 		out.Operation.Pull = &pull
+	}
+
+	if r.Operation.Hooks != nil {
+		hooks := *r.Operation.Hooks
+		out.Operation.Hooks = &hooks
 	}
 
 	out.WasRunning = slices.Clone(r.WasRunning)

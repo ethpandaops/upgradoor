@@ -17,6 +17,10 @@ func accessHost() *HostSummary {
 		Pending:   protocol.Pending{Upgradable: 3},
 		Actions:   []protocol.ActionInfo{{Name: "flush"}},
 		Resources: &protocol.Resources{Memory: protocol.MemoryStats{Total: 8}},
+		Busy: []protocol.BusyState{
+			{Name: "job", Busy: true, Reason: "run 7 of /srv/ci", Scope: protocol.BusyScopeGroup, Error: "e"},
+		},
+		Checks: []protocol.CheckResult{{Name: "api", Error: "dial 10.0.0.3"}, {Name: "disk", Healthy: true}},
 		Containers: []protocol.Container{
 			{
 				Name: "geth", ID: "c1", Image: "geth:1", Managed: true, Team: "geth", Command: []string{"--x"},
@@ -53,6 +57,10 @@ func TestAccessSummary(t *testing.T) {
 	assert.Zero(t, got.Pending)
 	assert.Nil(t, got.Resources)
 	assert.Empty(t, got.Actions)
+	assert.Equal(t, []protocol.BusyState{{Name: "job", Busy: true, Scope: protocol.BusyScopeGroup}}, got.Busy,
+		"the states without the scripts' texts")
+	assert.Equal(t, []protocol.CheckResult{{Name: "api"}, {Name: "disk", Healthy: true}}, got.Checks)
+	assert.Equal(t, "dial 10.0.0.3", sum.Checks[0].Error, "the summary is not changed")
 	require.Len(t, got.Containers, 2, "no unmanaged container")
 	assert.Equal(t, sum.Containers[0], got.Containers[0], "the team's own container in full, stats too")
 	assert.Equal(t, protocol.Container{Name: "teku", Image: "teku:1", Managed: true, Team: "teku"},
@@ -160,7 +168,9 @@ func TestAccessLease(t *testing.T) {
 		Operation: &protocol.Operation{Error: "failed", Steps: []protocol.Step{
 			{NeedID: "i", Status: protocol.StepDone, Error: "pull e"},
 			{NeedID: "p", Status: protocol.StepFailed, Error: "dpkg e"},
-		}, Pull: &protocol.PullProgress{Image: "ethpandaops/geth:master", Attempt: 2, BytesDone: 5}},
+		}, Pull: &protocol.PullProgress{Image: "ethpandaops/geth:master", Attempt: 2, BytesDone: 5},
+			Hooks: &protocol.HookResults{Drain: &protocol.ActionResult{ExitCode: 0, Output: "stopped runner"}},
+		},
 		Baseline: &fleet.LeaseBaseline{Unready: "EL is not reachable", Node: protocol.NodeHealth{
 			EL:     &protocol.ELHealth{Error: "dial 10.0.0.1"},
 			Probes: []protocol.KindHealth{{Kind: "mev", Error: "dial 10.0.0.2"}},
@@ -178,12 +188,16 @@ func TestAccessLease(t *testing.T) {
 	assert.Empty(t, got.Baseline.Node.EL.Error, "the probes' errors are the host's internals")
 	assert.Empty(t, got.Baseline.Node.Probes[0].Error)
 	assert.Equal(t, "dial 10.0.0.1", l.Baseline.Node.EL.Error, "the lease is not changed")
+	assert.Equal(t, &protocol.HookResults{Drain: &protocol.ActionResult{}}, got.Operation.Hooks,
+		"no hook output, like a host action's")
+	assert.Equal(t, "stopped runner", l.Operation.Hooks.Drain.Output, "the lease is not changed")
 
 	assert.Same(t, l, (&Access{Full: true}).Lease(l))
 }
 
-// Without admin a settings change shows what it changed, and a fetch of the
-// validator ranges not its error; with details but without admin too.
+// Without admin a change of the settings or of a host group's settings
+// shows what it changed, and a fetch of the validator ranges not its error;
+// with details but without admin too.
 func TestAccessAuditAdmin(t *testing.T) {
 	before := fleet.DefaultSettings()
 	after := before
@@ -201,6 +215,10 @@ func TestAccessAuditAdmin(t *testing.T) {
 		{Action: "sources.validator-ranges.refresh", Target: "validator-ranges", Detail: map[string]any{
 			"changed": false, "error": `Get "https://inventory.internal/ranges": EOF`,
 		}},
+		{Action: "hostgroup.settings.update", Target: "hostgroup:ci", Detail: map[string]any{
+			"before": map[string]any{"canary": true, "maxLeasedPercent": 20.0},
+			"after":  map[string]any{"maxLeasedPercent": 20.0, "paused": true},
+		}},
 	}
 
 	for _, access := range []Access{{}, {Full: true}} {
@@ -217,6 +235,9 @@ func TestAccessAuditAdmin(t *testing.T) {
 			"before": map[string]any{"paused": false}, "after": map[string]any{"paused": true},
 		}, got[1].Detail)
 		assert.Equal(t, map[string]any{"changed": false}, got[2].Detail)
+		assert.Equal(t, map[string]any{
+			"before": map[string]any{"canary": true}, "after": map[string]any{"paused": true},
+		}, got[3].Detail, "a host group's settings like the global ones")
 	}
 
 	assert.Equal(t, in, (&Access{Full: true, Admin: true}).Audit(in))

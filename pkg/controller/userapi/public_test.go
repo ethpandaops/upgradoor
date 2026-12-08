@@ -103,6 +103,7 @@ func TestPublicEndpointsLeakNothing(t *testing.T) {
 			path: "/api/v1/config",
 			allowed: []string{
 				"network", "version", "authProviderUrl", "authService", "uiScript", "uiScriptIntegrity",
+				"modules", "teams",
 			},
 		},
 	}
@@ -217,6 +218,7 @@ func TestPublicHosts(t *testing.T) {
 				Image: "sigp/lighthouse:unstable", Digest: "sha256:c2c2", Revision: "rev-lh-c2c2",
 			},
 		},
+		{Name: controllertest.HostSnapshotter},
 	}}, controllertest.DecodeJSON[views.PublicHosts](t, rec))
 }
 
@@ -417,8 +419,10 @@ func TestConfig(t *testing.T) {
 
 	rec := h.get("/api/v1/config")
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, views.Config{Network: controllertest.Network, Version: "v1.2.3-test", AuthService: "upgradoor"},
-		controllertest.DecodeJSON[views.Config](t, rec))
+	assert.Equal(t, views.Config{
+		Network: controllertest.Network, Version: "v1.2.3-test", AuthService: "upgradoor",
+		Modules: views.Modules{Network: true, Teams: true},
+	}, controllertest.DecodeJSON[views.Config](t, rec))
 
 	h = newHarness(t, func(o *Options) { o.AuthProviderURL = "https://auth.testnet.example/" })
 
@@ -426,6 +430,7 @@ func TestConfig(t *testing.T) {
 	assert.Equal(t, views.Config{
 		Network: controllertest.Network, Version: "v1.2.3-test",
 		AuthProviderURL: "https://auth.testnet.example", AuthService: "upgradoor",
+		Modules: views.Modules{Network: true, Teams: true},
 	}, controllertest.DecodeJSON[views.Config](t, h.get("/api/v1/config")))
 
 	h = newHarness(t, func(o *Options) {
@@ -436,7 +441,13 @@ func TestConfig(t *testing.T) {
 	assert.Equal(t, views.Config{
 		Network: controllertest.Network, Version: "v1.2.3-test", AuthService: "upgradoor",
 		UIScript: "https://menu.example.org/menu.js", UIScriptIntegrity: "sha384-abc",
+		Modules: views.Modules{Network: true, Teams: true},
 	}, controllertest.DecodeJSON[views.Config](t, h.get("/api/v1/config")))
+
+	h = newHarness(t, func(o *Options) { o.Modules = views.Modules{} })
+
+	assert.JSONEq(t, `{"network":false,"teams":false}`,
+		string(controllertest.DecodeJSON[map[string]json.RawMessage](t, h.get("/api/v1/config"))["modules"]))
 }
 
 func TestPublicStoreError(t *testing.T) {

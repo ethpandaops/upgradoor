@@ -29,7 +29,9 @@ const (
 // advanceLeases moves every open lease along its lifecycle from the host's
 // last sync.
 func (p *pass) advanceLeases() {
-	p.refs = p.references()
+	for _, hg := range p.hostGroups {
+		hg.refs = p.references(hg)
+	}
 
 	for _, l := range p.leases {
 		hv := p.hosts[l.Host]
@@ -254,7 +256,7 @@ func (p *pass) verify(l *fleet.Lease, hv *hostView) {
 
 	// Counted from the scheduler's start at the earliest: while the controller
 	// was down nobody looked, and the attestations seen before are gone.
-	if timeout := p.set.ReadinessTimeout.Std(); p.now.Sub(later(*l.AgentDoneAt, p.w.Since)) > timeout {
+	if timeout := hv.g.set.ReadinessTimeout.Std(); p.now.Sub(later(*l.AgentDoneAt, p.w.Since)) > timeout {
 		if worse != "" {
 			l.Outcome = fleet.OutcomeWorse
 		}
@@ -274,7 +276,7 @@ func (p *pass) fleetPeers(l *fleet.Lease, hv *hostView) func() string {
 
 	return func() string {
 		if !done {
-			done, below = true, p.belowFleet(l, hv.h.Status.Node)
+			done, below = true, p.belowFleet(l, hv)
 		}
 
 		return below
@@ -330,8 +332,9 @@ func (p *pass) ready(l *fleet.Lease, hv *hostView) (ready bool, note string) {
 
 	// Validators that attest prove the node is back; the run of healthy syncs
 	// only has to last readyStableFor where there are no attestations to go
-	// by: the host has no active validators.
-	noAttestations := hv.weight == 0
+	// by: the host has no active validators, or its host group is not bound
+	// to the network.
+	noAttestations := hv.weight == 0 || !hv.g.network
 
 	// Always evaluated: it keeps the run of healthy syncs.
 	nodeOK, nodeNote := p.nodeReady(l, hv, noAttestations)
@@ -377,24 +380,42 @@ func kindsMissing(l *fleet.Lease, st *protocol.SyncRequest) string {
 	return ""
 }
 
-// minPeers is the number of peers each of EL and CL must have for a node to
-// count as back, in this fleet.
-func (p *pass) minPeers() int {
-	if p.peers > 0 {
-		return p.peers
+// minPeers is the number of peers each of EL and CL must have for a node of
+// the host group to count as back, by the nodes of the group.
+func minPeers(hg *hostGroup) int {
+	if hg.peers > 0 {
+		return hg.peers
 	}
 
 	nodes := 0
 
-	for _, hv := range p.hosts {
+	for _, hv := range hg.hosts {
 		if st := hv.h.Status; st != nil && (st.Node.EL != nil || st.Node.CL != nil) {
 			nodes++
 		}
 	}
 
-	p.peers = p.set.EffectiveMinPeers(nodes)
+	hg.peers = hg.set.EffectiveMinPeers(nodes)
 
-	return p.peers
+	return hg.peers
+}
+
+// failingCheck is the first health check of the sync that is not healthy,
+// as a readiness note; empty when all are.
+func failingCheck(st *protocol.SyncRequest) string {
+	for _, c := range st.Checks {
+		if !c.Healthy {
+			return checkNote(c)
+		}
+	}
+
+	return ""
+}
+
+// checkNote says that a health check is not healthy, without its error
+// text, which stays in the host's status: plan strings reach every login.
+func checkNote(c protocol.CheckResult) string {
+	return "check " + c.Name
 }
 
 // validatorsReady: the host's validators have attestations included on the
@@ -439,15 +460,15 @@ func (p *pass) firstSlotAfter(at time.Time) (slot uint64, placed bool) {
 	return slot + 1, placed
 }
 
-// nodeReady: the agent's probes report the node at head with enough peers in
-// its newest sync. With span, that also held on every sync of an unbroken run
-// that lasts readyStableFor: the newest sync of the run, which is the host's
-// last one, came at least that long after the first. A run is unbroken when
-// every sync in it was healthy, no two consecutive ones lie more than
-// hostStaleAfter apart, and all of it lies after the scheduler's start: a bad
-// sync, silence and a controller restart each end it, and the next healthy
-// sync starts a new one. A host with no probe configured is ready after such
-// a run of syncs.
+// nodeReady: the agent's probes report the node at head with enough peers,
+// and its health checks healthy, in its newest sync. With span, that also
+// held on every sync of an unbroken run that lasts readyStableFor: the newest
+// sync of the run, which is the host's last one, came at least that long
+// after the first. A run is unbroken when every sync in it was healthy, no
+// two consecutive ones lie more than hostStaleAfter apart, and all of it lies
+// after the scheduler's start: a bad sync, silence and a controller restart
+// each end it, and the next healthy sync starts a new one. A host with no
+// probe configured is ready after such a run of syncs.
 func (p *pass) nodeReady(l *fleet.Lease, hv *hostView, span bool) (ready bool, note string) {
 	seen := hv.h.LastSeen
 
@@ -466,7 +487,12 @@ func (p *pass) nodeReady(l *fleet.Lease, hv *hostView, span bool) (ready bool, n
 
 	node := hv.h.Status.Node
 
-	if missing := node.Missing(p.minPeers()); missing != "" {
+	missing := node.Missing(minPeers(hv.g))
+	if missing == "" {
+		missing = failingCheck(hv.h.Status)
+	}
+
+	if missing != "" {
 		endRun(l)
 
 		return false, missing
@@ -498,7 +524,7 @@ func (p *pass) nodeReady(l *fleet.Lease, hv *hostView, span bool) (ready bool, n
 		note, wait = noteNoProbe, "%s, waiting %s"
 	}
 
-	window := p.set.ReadyStableFor.Std()
+	window := hv.g.set.ReadyStableFor.Std()
 	if !span || window <= 0 {
 		return true, note
 	}
@@ -549,22 +575,22 @@ var peerLayers = []struct {
 	}},
 }
 
-// references are the hosts that a host under a readiness check is compared
-// with, as the pass finds them before it changes anything: hosts that hold no
-// lease, are broken for nothing, are not stale and whose last sync shows the
-// node at head with the required peers. The host of a lease that is compared
-// is never among them: it held that lease when the pass began. There are none
-// when readyPeerShare is 0.
-func (p *pass) references() []*hostView {
-	if p.set.ReadyPeerShare <= 0 {
+// references are the hosts of the host group that a host of it under a
+// readiness check is compared with, as the pass finds them before it changes
+// anything: hosts that hold no lease, are broken for nothing, are not stale
+// and whose last sync shows the node at head with the required peers. The
+// host of a lease that is compared is never among them: it held that lease
+// when the pass began. There are none when readyPeerShare is 0 or the group
+// is not bound to the network.
+func (p *pass) references(hg *hostGroup) []*hostView {
+	if p.set.ReadyPeerShare <= 0 || !hg.network {
 		return nil
 	}
 
-	floor := p.minPeers()
-	refs := make([]*hostView, 0, len(p.names))
+	floor := minPeers(hg)
+	refs := make([]*hostView, 0, len(hg.hosts))
 
-	for _, name := range p.names {
-		hv := p.hosts[name]
+	for _, hv := range hg.hosts {
 		if !hv.occupied() && !hv.stale && hv.h.Status != nil && hv.h.Status.Node.Synced(floor) &&
 			len(hv.broken) == 0 {
 			refs = append(refs, hv)
@@ -578,27 +604,27 @@ func (p *pass) references() []*hostView {
 // median of the same client on the reference hosts (comparePeers) and keeps
 // what was compared on the lease for people. It is asked once per pass, of a
 // host that is ready otherwise (verify).
-func (p *pass) belowFleet(l *fleet.Lease, node protocol.NodeHealth) string {
-	checks, below := p.comparePeers(node)
+func (p *pass) belowFleet(l *fleet.Lease, hv *hostView) string {
+	checks, below := p.comparePeers(hv.g, hv.h.Status.Node)
 	l.PeerChecks = append(l.PeerChecks, checks...)
 
 	return below
 }
 
-// comparePeers compares the peer count of each client of a node with the
-// median of the same client on the reference hosts (the lower of the two
-// middle values of an even number of them) and names the first that has fewer
-// than readyPeerShare of it; "" when none has. A client that the node does
-// not probe, or that fewer than minReferences reference hosts probe, is not
-// compared.
-func (p *pass) comparePeers(node protocol.NodeHealth) (checks []fleet.PeerCheck, below string) {
+// comparePeers compares the peer count of each client of a node of the host
+// group with the median of the same client on the group's reference hosts
+// (the lower of the two middle values of an even number of them) and names
+// the first that has fewer than readyPeerShare of it; "" when none has. A
+// client that the node does not probe, or that fewer than minReferences
+// reference hosts probe, is not compared.
+func (p *pass) comparePeers(hg *hostGroup, node protocol.NodeHealth) (checks []fleet.PeerCheck, below string) {
 	for _, layer := range peerLayers {
 		peers, probed := layer.peers(node)
 		if !probed {
 			continue
 		}
 
-		median, enough := p.fleetMedian(layer.name, layer.peers)
+		median, enough := fleetMedian(hg, layer.name, layer.peers)
 		if !enough {
 			continue
 		}
@@ -615,20 +641,21 @@ func (p *pass) comparePeers(node protocol.NodeHealth) (checks []fleet.PeerCheck,
 	return checks, below
 }
 
-// fleetMedian is the median peer count of one client on the reference hosts
-// (the lower of the two middle values of an even number of them); enough is
-// false when fewer than minReferences of them probe the client. The
-// reference hosts are those of the pass, so it is found once per client.
-func (p *pass) fleetMedian(
-	layer string, peers func(n protocol.NodeHealth) (int, bool),
+// fleetMedian is the median peer count of one client on the host group's
+// reference hosts (the lower of the two middle values of an even number of
+// them); enough is false when fewer than minReferences of them probe the
+// client. The reference hosts are those of the pass, so it is found once per
+// group and client.
+func fleetMedian(
+	hg *hostGroup, layer string, peers func(n protocol.NodeHealth) (int, bool),
 ) (median int, enough bool) {
-	if m, ok := p.medians[layer]; ok {
+	if m, ok := hg.medians[layer]; ok {
 		return m, m >= 0
 	}
 
-	fleetPeers := make([]int, 0, len(p.refs))
+	fleetPeers := make([]int, 0, len(hg.refs))
 
-	for _, ref := range p.refs {
+	for _, ref := range hg.refs {
 		if n, ok := peers(ref.h.Status.Node); ok {
 			fleetPeers = append(fleetPeers, n)
 		}
@@ -642,7 +669,11 @@ func (p *pass) fleetMedian(
 		median = fleetPeers[(len(fleetPeers)-1)/2]
 	}
 
-	p.medians[layer] = median
+	if hg.medians == nil {
+		hg.medians = make(map[string]int, len(peerLayers))
+	}
+
+	hg.medians[layer] = median
 
 	return median, median >= 0
 }
@@ -684,9 +715,10 @@ func (p *pass) chargeHost(l *fleet.Lease) {
 // that charged it ended, and off every host that is stale. A host with
 // validators is back once a liveness epoch that began after the end has
 // settled with a row for it: from then on what its validators do is counted.
-// A host without validators is back with a sync after the end whose node
-// passes the node part of the readiness check (one without probes on that
-// sync alone).
+// A host without validators, or of a host group that is not bound to the
+// network, is back with a sync after the end whose node and health checks
+// pass the node part of the readiness check (one without probes on that sync
+// alone).
 func (p *pass) proveHosts() {
 	for _, name := range p.names {
 		hv := p.hosts[name]
@@ -700,10 +732,11 @@ func (p *pass) proveHosts() {
 func (p *pass) provenBack(hv *hostView) bool {
 	ended := *hv.unproven
 
-	if hv.weight == 0 {
+	if hv.weight == 0 || !hv.g.network {
 		st := hv.h.Status
 
-		return st != nil && hv.h.LastSeen.After(ended) && st.Node.Synced(p.minPeers())
+		return st != nil && hv.h.LastSeen.After(ended) && st.Node.Synced(minPeers(hv.g)) &&
+			failingCheck(st) == ""
 	}
 
 	for epoch := range p.rows[hv.h.Name] {
@@ -801,7 +834,7 @@ func (p *pass) releaseLease(l *fleet.Lease) {
 			if !p.succeeded(r) {
 				p.first[r.ID] = l
 
-				if r.Canary == "" && !r.Force && m.Stage == fleet.StageRepair {
+				if r.Canary == "" && !r.Force && m.Stage == fleet.StageRepair && p.rolloutSettings(r).Canary {
 					r.Canary = l.Host
 				}
 			}

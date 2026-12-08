@@ -12,10 +12,12 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
-// Bounds of an action's timeout.
+// Bounds of an action's or a hook's timeout.
 const (
 	MinActionTimeout = time.Second
 	MaxActionTimeout = 24 * time.Hour
+	// defaultHookTimeout is a hook's timeout when unset.
+	defaultHookTimeout = 5 * time.Minute
 	// maxActionArgs bounds an action's argument vector.
 	maxActionArgs = 64
 )
@@ -64,14 +66,13 @@ func (a *Action) validate(name string) error {
 		return fmt.Errorf("description: one line of at most %d bytes", protocol.MaxActionDescription)
 	case !a.Impact.Valid():
 		return fmt.Errorf("impact: %q, want independent or node", a.Impact)
-	case a.Timeout < MinActionTimeout || a.Timeout > MaxActionTimeout:
-		return fmt.Errorf("timeout: %s, want %s to %s", a.Timeout, MinActionTimeout, MaxActionTimeout)
 	case a.Feature != "" && !protocol.ValidActionFeature(a.Feature):
 		return fmt.Errorf("feature: unknown %q (details, manage, manage_image, manage_flags or admin)", a.Feature)
 	case len(a.Teams) > protocol.MaxOwners:
 		return fmt.Errorf("teams: %d, at most %d", len(a.Teams), protocol.MaxOwners)
 	case a.When != "" && !a.When.Valid():
-		return fmt.Errorf("when: unknown condition %q (%s)", a.When, protocol.ConditionSecurityUpdates)
+		return fmt.Errorf("when: unknown condition %q (%s or %s)",
+			a.When, protocol.ConditionSecurityUpdates, protocol.ConditionUpdates)
 	}
 
 	for _, team := range a.Teams {
@@ -80,12 +81,62 @@ func (a *Action) validate(name string) error {
 		}
 	}
 
-	return validateArgv(a.Command)
+	return validateRun(a.Command, a.Timeout)
 }
 
-// validateArgv checks an argument vector: an absolute, clean program
+// Hooks are the commands a lease runs around its disruptive steps; either
+// may be absent.
+type Hooks struct {
+	// Drain runs before the first disruptive step.
+	Drain *Hook `yaml:"drain"`
+	// Restore runs whenever a drain was started; it must be idempotent.
+	Restore *Hook `yaml:"restore"`
+}
+
+// Hook is one command of the hooks section, run like an action.
+type Hook struct {
+	// Command is the argument vector, as an action's.
+	Command []string `yaml:"command"`
+	// Timeout ends the run; the run then fails.
+	Timeout time.Duration `yaml:"timeout"`
+}
+
+func (h *Hooks) applyDefaults() {
+	for _, hook := range []*Hook{h.Drain, h.Restore} {
+		if hook != nil && hook.Timeout == 0 {
+			hook.Timeout = defaultHookTimeout
+		}
+	}
+}
+
+func (h *Hooks) validate() error {
+	if h.Drain != nil {
+		if err := validateRun(h.Drain.Command, h.Drain.Timeout); err != nil {
+			return fmt.Errorf("hooks: drain: %w", err)
+		}
+	}
+
+	if h.Restore != nil {
+		if err := validateRun(h.Restore.Command, h.Restore.Timeout); err != nil {
+			return fmt.Errorf("hooks: restore: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// validateRun checks the argument vector and timeout of an action or hook.
+func validateRun(argv []string, timeout time.Duration) error {
+	if timeout < MinActionTimeout || timeout > MaxActionTimeout {
+		return fmt.Errorf("timeout: %s, want %s to %s", timeout, MinActionTimeout, MaxActionTimeout)
+	}
+
+	return ValidateArgv(argv)
+}
+
+// ValidateArgv checks an argument vector: an absolute, clean program
 // path and arguments without NUL or line breaks.
-func validateArgv(argv []string) error {
+func ValidateArgv(argv []string) error {
 	switch {
 	case len(argv) == 0:
 		return errors.New("command: empty")
@@ -104,20 +155,27 @@ func validateArgv(argv []string) error {
 	return nil
 }
 
-// ActionDue reports whether the condition of the action holds: for
-// securityUpdates, the inventory has security updates outside the blocked
-// set and it changed since the action last ran (ran is the inventory hash
-// after that run). A run that left updates behind is not repeated until the
-// inventory changes.
+// ActionDue reports whether the condition of the action holds: the
+// inventory has updates outside the blocked set (security updates for
+// securityUpdates, any for updates) and it changed since the action last
+// ran (ran is the inventory hash after that run). A run that left updates
+// behind is not repeated until the inventory changes.
 func ActionDue(a *Action, sys *System, ran string) bool {
-	switch {
-	case a.When != protocol.ConditionSecurityUpdates || sys == nil:
+	if sys == nil {
 		return false
-	case sys.SecurityOpen == 0:
-		return false
-	default:
-		return ran == "" || sys.InventoryHash != ran
 	}
+
+	var open int
+
+	switch a.When {
+	case protocol.ConditionSecurityUpdates:
+		open = sys.SecurityOpen
+	case protocol.ConditionUpdates:
+		// Both counts are per name and architecture.
+		open = sys.Pending.Upgradable - sys.Pending.Blocked
+	}
+
+	return open > 0 && (ran == "" || sys.InventoryHash != ran)
 }
 
 // Actions is what the sync reports of the configured actions, sorted by

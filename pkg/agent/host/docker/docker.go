@@ -35,6 +35,9 @@ const (
 
 // Config is the docker section of agent.yaml.
 type Config struct {
+	// Enabled, unset meaning true, false runs the agent without Docker
+	// (Disabled).
+	Enabled *bool `yaml:"enabled"`
 	// Host is the daemon address.
 	Host string `yaml:"host"`
 	// AuthFile is a Docker config.json with the credentials for pulls; a
@@ -45,8 +48,17 @@ type Config struct {
 	Labels map[string]string `yaml:"labels"`
 }
 
-// ApplyDefaults fills unset fields.
+// Disabled reports whether docker.enabled is false.
+func (c *Config) Disabled() bool {
+	return c.Enabled != nil && !*c.Enabled
+}
+
+// ApplyDefaults fills unset fields; a disabled section needs none.
 func (c *Config) ApplyDefaults() {
+	if c.Disabled() {
+		return
+	}
+
 	if c.Host == "" {
 		c.Host = defaultHost
 	}

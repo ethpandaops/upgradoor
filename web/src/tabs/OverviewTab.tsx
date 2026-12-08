@@ -5,6 +5,8 @@ import {
   type Budget,
   list,
   type Gate,
+  type HostGroupRow,
+  type HostListing,
   type ImageSource,
   type Lease,
   type NeedKind,
@@ -49,7 +51,8 @@ import { formatPercent, percentOf, plural } from '../lib/format';
 import { rolloutActionOf } from '../lib/hostActions';
 import { ROLLOUTS_PLACE } from '../lib/rolloutsView';
 import { approveIntent, armIntent, holdIntent, hostsIntent, scopeIntent } from '../lib/intents';
-import { clearsByItself, splitQueue, workKind, type StageOf } from '../lib/timeline';
+import { clearsByItself, splitQueue, startNote, workKind, type StageOf } from '../lib/timeline';
+import { groupFacts } from './HostGroupSection';
 import { clientOf } from './hostRows';
 
 const RANGES = [
@@ -78,7 +81,8 @@ export function OverviewTab({
 }: {
   onOpenTab: (tab: 'hosts' | 'rollouts' | 'settings', sub?: string) => void;
 }) {
-  const { auth } = useApp();
+  const { auth, config } = useApp();
+  const network = config.modules.network;
   const priv = usePrivateAccess();
   const authEnabled = useAuthState(auth).enabled;
   const now = useSharedNow();
@@ -92,13 +96,17 @@ export function OverviewTab({
     onOpenTab('hosts');
   };
 
-  const gate = useLive('public-network');
-  const history = useSlotHistory(rangeMs / 1000);
+  const gate = useLive('public-network', network);
+  const history = useSlotHistory(rangeMs / 1000, network);
   const images = useLive('public-images');
   const publicHosts = useLive('public-hosts');
   const plan = useLive('plan', priv);
   const rollouts = useLive('rollouts', priv);
   const hosts = useLive('hosts', priv);
+  const hostGroups = list(useLive('hostGroups', priv).data?.groups);
+  // The plan's budget is the default group's: with other groups its tile is named after it, and left out without hosts.
+  const grouped = hostGroups.some(g => g.name !== '');
+  const defaultBudget = !grouped || (dict(plan.data?.hostGroups)['']?.hosts ?? 0) > 0;
 
   const actions = useActions();
 
@@ -120,14 +128,16 @@ export function OverviewTab({
   const attention = useMemo(
     () =>
       attentionItems({
-        gate: plan.data?.gate ?? gate.data,
+        gate: network ? (plan.data?.gate ?? gate.data) : undefined,
         paused: plan.data?.paused ?? false,
         deployWindow: plan.data?.deployWindow,
         queue: list(plan.data?.queue),
         rollouts: list(rollouts.data?.open),
         hosts: list(hosts.data?.hosts),
+        hostGroups,
+        fleet: config.network,
       }),
-    [plan.data, gate.data, rollouts.data, hosts.data]
+    [network, plan.data, gate.data, rollouts.data, hosts.data, hostGroups, config.network]
   );
   const needKindsOf = (host: string) =>
     list(list(hosts.data?.hosts).find(h => h.name === host)?.needs).map(n => n.kind);
@@ -138,11 +148,25 @@ export function OverviewTab({
     if (lease) return `rolling ${lease.host} now`;
     const waiting = queue.filter(q => behind.includes(q.host)).sort((a, b) => a.position - b.position)[0];
     if (!waiting) return undefined;
-    return clearsByItself(waiting.wait) ? `starts by itself: ${waiting.reason}` : `waits: ${waiting.reason}`;
+    return (
+      startNote(waiting) ??
+      (clearsByItself(waiting) ? `starts by itself: ${waiting.reason}` : `waits: ${waiting.reason}`)
+    );
   };
 
   const pendingHosts = list(publicHosts.data?.hosts).filter(h => h.updatePending).length;
   const totalHosts = list(publicHosts.data?.hosts).length;
+  const imageList = list(images.data?.images);
+  const hostTiles = (
+    <>
+      <Tile label="Hosts" value={String(totalHosts)}>
+        {plural(imageList.length, 'client image')} in use
+      </Tile>
+      <Tile label="Updates pending" value={String(pendingHosts)} tone={pendingHosts > 0 ? 'warning' : undefined}>
+        {pendingHosts > 0 ? `of ${plural(totalHosts, 'host')} have an update waiting` : 'every host is up to date'}
+      </Tile>
+    </>
+  );
 
   if (gate.loading) return <Loading what="the overview" />;
 
@@ -152,11 +176,17 @@ export function OverviewTab({
       {actions.notice}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <GateTile gate={plan.data?.gate ?? gate.data} />
-        <ParticipationTile gate={plan.data?.gate ?? gate.data} />
+        {network ? (
+          <>
+            <GateTile gate={plan.data?.gate ?? gate.data} />
+            <ParticipationTile gate={plan.data?.gate ?? gate.data} />
+          </>
+        ) : (
+          priv && hostTiles
+        )}
         {priv ? (
           <>
-            <BudgetTile plan={plan.data} />
+            {defaultBudget && <BudgetTile plan={plan.data} group={grouped ? config.network || 'default' : undefined} />}
             <SchedulerTile
               plan={plan.data}
               running={openLeases.length}
@@ -166,39 +196,34 @@ export function OverviewTab({
             />
           </>
         ) : (
-          <>
-            <Tile label="Hosts" value={String(totalHosts)}>
-              {plural(list(images.data?.images).length, 'client image')} in use
-            </Tile>
-            <Tile label="Updates pending" value={String(pendingHosts)} tone={pendingHosts > 0 ? 'warning' : undefined}>
-              {pendingHosts > 0
-                ? `of ${plural(totalHosts, 'host')} have an update waiting`
-                : 'every host is up to date'}
-            </Tile>
-          </>
+          hostTiles
         )}
       </div>
 
-      <Card
-        title={priv ? 'Participation and outages' : 'Participation per slot'}
-        aside={
-          <>
-            <TimelineLegend lanes={priv} threshold={history.data?.minParticipationPercent} />
-            <Segmented label="Time range" options={RANGES} value={range} onChange={setRange} />
-          </>
-        }
-      >
-        <Timeline
-          history={history.data}
-          outages={history.outages}
-          onOpenHost={openHost}
-          onSelect={setSelection}
-          selected={selection}
-          now={now}
-          rangeMs={rangeMs}
-          emptyNote={participationNote(plan.data?.gate ?? gate.data, history.loading)}
-        />
-      </Card>
+      {grouped && <HostGroupsCard groups={hostGroups} hosts={list(hosts.data?.hosts)} fleet={config.network} />}
+
+      {network && (
+        <Card
+          title={priv ? 'Participation and outages' : 'Participation per slot'}
+          aside={
+            <>
+              <TimelineLegend lanes={priv} threshold={history.data?.minParticipationPercent} />
+              <Segmented label="Time range" options={RANGES} value={range} onChange={setRange} />
+            </>
+          }
+        >
+          <Timeline
+            history={history.data}
+            outages={history.outages}
+            onOpenHost={openHost}
+            onSelect={setSelection}
+            selected={selection}
+            now={now}
+            rangeMs={rangeMs}
+            emptyNote={participationNote(plan.data?.gate ?? gate.data, history.loading)}
+          />
+        </Card>
+      )}
 
       {priv ? (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -287,18 +312,21 @@ export function OverviewTab({
         )
       )}
 
-      <Card
-        title="Client images"
-        count={list(images.data?.images).length}
-        aside={
-          <>
-            <ImageSummary images={list(images.data?.images)} />
-            {priv && <RefreshImages />}
-          </>
-        }
-      >
-        <ImageGrid images={list(images.data?.images)} hosts={list(publicHosts.data?.hosts)} rollNote={rollNote} />
-      </Card>
+      {/* Without a network only hosts that run clients have client images. */}
+      {(network || imageList.length > 0) && (
+        <Card
+          title="Client images"
+          count={imageList.length}
+          aside={
+            <>
+              <ImageSummary images={imageList} />
+              {priv && <RefreshImages />}
+            </>
+          }
+        >
+          <ImageGrid images={imageList} hosts={list(publicHosts.data?.hosts)} rollNote={rollNote} />
+        </Card>
+      )}
 
       {selection && (
         <OutagePanel
@@ -435,14 +463,15 @@ function ParticipationTile({ gate }: { gate: Gate | undefined }) {
   );
 }
 
-function BudgetTile({ plan }: { plan: Plan | undefined }) {
-  if (!plan) return <Tile label="Outage budget" value="–" />;
+function BudgetTile({ plan, group }: { plan: Plan | undefined; group?: string }) {
+  const label = group === undefined ? 'Outage budget' : `Outage budget · ${group}`;
+  if (!plan) return <Tile label={label} value="–" />;
   const b = plan.budget;
 
   if (b.totalWeight === 0) {
     return (
       <Tile
-        label="Outage budget"
+        label={label}
         value={
           <>
             {b.leasedHosts}
@@ -456,17 +485,15 @@ function BudgetTile({ plan }: { plan: Plan | undefined }) {
     );
   }
 
-  const used = b.totalWeight > 0 ? (b.unavailableWeight / b.totalWeight) * 100 : 0;
-  const allowed = b.totalWeight > 0 ? (b.allowedWeight / b.totalWeight) * 100 : 0;
-  const over = b.unavailableWeight > b.allowedWeight + 1e-9;
+  const { used, allowed, over } = validatorShare(b);
 
   return (
     <Tile
-      label="Outage budget"
+      label={label}
       value={
         <>
-          {formatPercent(used)}
-          <span className="text-sm/6 font-normal text-muted"> of {formatPercent(allowed)} validators offline</span>
+          {used}
+          <span className="text-sm/6 font-normal text-muted"> of {allowed} validators offline</span>
         </>
       }
       tone={over ? 'danger' : undefined}
@@ -483,6 +510,16 @@ function BudgetTile({ plan }: { plan: Plan | undefined }) {
   );
 }
 
+/** validatorShare is the budget's validators offline and the allowance, as shares of its validators. */
+function validatorShare(b: Budget): { used: string; allowed: string; over: boolean } {
+  const share = (w: number) => formatPercent(b.totalWeight > 0 ? (w / b.totalWeight) * 100 : 0);
+  return {
+    used: share(b.unavailableWeight),
+    allowed: share(b.allowedWeight),
+    over: b.unavailableWeight > b.allowedWeight + 1e-9,
+  };
+}
+
 /** OfflineNote says what the budget and the gate leave out for hosts marked known offline. */
 function OfflineNote({ budget }: { budget: Budget }) {
   const hosts = budget.offlineHosts ?? 0;
@@ -491,6 +528,82 @@ function OfflineNote({ budget }: { budget: Budget }) {
     <span className="truncate text-muted">
       {plural(budget.offlineWeight ?? 0, 'validator')} of {plural(hosts, 'known-offline host')} left out
     </span>
+  );
+}
+
+/**
+ * HostGroupsCard is one line per host group: its hosts, those with open needs, those kept busy, the leases
+ * against its host limit (with validators also those offline against the allowance), and what holds the
+ * whole group (a closed window, a pause, a group-wide busy check).
+ */
+function HostGroupsCard({
+  groups,
+  hosts,
+  fleet,
+}: {
+  groups: readonly HostGroupRow[];
+  hosts: readonly HostListing[];
+  fleet: string;
+}) {
+  const now = useSharedNow();
+
+  return (
+    <Card title="Host groups" count={groups.length}>
+      <Table label="Host groups">
+        <thead>
+          <tr>
+            <Th>Group</Th>
+            <Th>Hosts</Th>
+            <Th title="Hosts with an open need">Needs</Th>
+            <Th title="Hosts a busy check keeps from being disrupted">Busy</Th>
+            <Th title="Hosts with a lease, against the group's host limit; with validators, those offline against the allowance">
+              Leased
+            </Th>
+            <Th>State</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map(g => {
+            const members = hosts.filter(h => (h.group ?? '') === g.name);
+            const needs = members.filter(h => list(h.needs).length > 0).length;
+            const busy = members.filter(h => h.plan.busy).length;
+            const facts = groupFacts(g, now).filter(f => f.tone !== 'neutral');
+            const validators = g.network && g.budget.totalWeight > 0 ? validatorShare(g.budget) : undefined;
+
+            return (
+              <tr key={g.name}>
+                <Td className="font-medium">{g.name || fleet || 'default'}</Td>
+                <Td className="tabular-nums">{g.hosts}</Td>
+                <Td className={cx('tabular-nums', needs > 0 && 'text-warning')}>{needs}</Td>
+                <Td className="tabular-nums">{busy}</Td>
+                <Td className="tabular-nums">
+                  {g.budget.leasedHosts} / {g.budget.maxLeasedHosts}
+                  {validators && (
+                    <span className={validators.over ? 'text-danger' : 'text-muted'}>
+                      {' '}
+                      · {validators.used} of {validators.allowed} validators offline
+                    </span>
+                  )}
+                </Td>
+                <Td>
+                  {facts.length === 0 ? (
+                    <Dash />
+                  ) : (
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      {facts.map(f => (
+                        <Badge key={f.label} tone={f.tone} title={f.title}>
+                          <span className="max-w-80 truncate">{f.label}</span>
+                        </Badge>
+                      ))}
+                    </span>
+                  )}
+                </Td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </Table>
+    </Card>
   );
 }
 
@@ -600,7 +713,7 @@ function NextList({ entries, kindsOf }: { entries: readonly QueueEntry[]; kindsO
                 <WorkTag kind={workKind(kindsOf(q.host))} />
               </span>
               <span className="truncate text-xs/5 text-muted" title={q.reason}>
-                waits: {q.reason}
+                {startNote(q) ?? `waits: ${q.reason}`}
               </span>
             </span>
           </li>
@@ -702,6 +815,7 @@ function AttentionRow({
     case 'incompatible':
     case 'silent':
     case 'verb':
+    case 'group-busy':
       break;
   }
 

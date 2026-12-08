@@ -255,6 +255,34 @@ describe('LeaseTable, a host action', () => {
     expect(within(row('host-restarted')).getByText('outcome unknown')).toBeInTheDocument();
     expect(within(row('host-restarted')).queryByText(/^exit/)).toBeNull();
   });
+
+  it('shows the phase restoring and how the drain and restore hooks ended', async () => {
+    renderWithApp(
+      <LeaseTable
+        label="Active leases"
+        leases={[
+          lease('host-hooks', 'running', {
+            operation: {
+              leaseId: 'ls-host-hooks',
+              phase: 'restoring',
+              startedAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:01:00Z',
+              steps: [{ needId: 'reboot', status: 'done' }],
+              disrupted: true,
+              hooks: { drain: { exitCode: 0, output: 'runner drained\n' }, restore: { exitCode: -1, timedOut: true } },
+            },
+          }),
+        ]}
+      />,
+      await createHarness({ mode: 'open' })
+    );
+
+    const r = row('host-hooks');
+    expect(r).toHaveTextContent('restoring');
+    expect(within(r).getByText('drain hook').parentElement).toHaveTextContent('exit 0');
+    expect(within(r).getByText('restore hook').parentElement).toHaveTextContent('exit -1timed out');
+    expect(within(r).getByLabelText('Output of the drain hook on host-hooks')).toHaveTextContent('runner drained');
+  });
 });
 
 describe('LeaseTable, times', () => {

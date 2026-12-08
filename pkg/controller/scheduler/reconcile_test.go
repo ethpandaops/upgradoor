@@ -178,3 +178,67 @@ func BenchmarkReconcile(b *testing.B) {
 		})
 	}
 }
+
+// Every host is in the host group of its certificate, with the global
+// settings and the group's layer on top of them.
+func TestPassHostGroups(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.host("a", 0)
+	b.host("c2", 0).Group = "ci"
+	b.host("c1", 0).Group = "ci"
+	b.host("s", 0).Group = "snap"
+
+	leased := 50.0
+	b.w.HostGroupSettings = map[string]fleet.HostGroupSettings{"ci": {MaxLeasedPercent: &leased}}
+	b.w.NetworkBinds = func(hostGroup string) bool { return hostGroup != "ci" }
+
+	p := newPass(b.w)
+
+	assert.Equal(t, []string{"", "ci", "snap"}, p.hostGroupNames)
+
+	ci := p.hosts["c1"].g
+	assert.Same(t, ci, p.hosts["c2"].g)
+	assert.Equal(t, "ci", ci.name)
+	assert.Equal(t, []*hostView{p.hosts["c1"], p.hosts["c2"]}, ci.hosts)
+	assert.InDelta(t, leased, ci.set.MaxLeasedPercent, 0)
+	assert.False(t, ci.network)
+
+	assert.True(t, p.hosts["s"].g.set.Equal(&b.w.Settings), "a group without a layer has the global settings")
+	assert.True(t, p.hosts["s"].g.network)
+	assert.True(t, p.hosts["a"].g.set.Equal(&b.w.Settings))
+	assert.Equal(t, []*hostView{p.hosts["a"]}, p.hostGroups[""].hosts)
+
+	b.w.NetworkBinds = nil
+	assert.True(t, newPass(b.w).hosts["c1"].g.network, "without a binding every group is network-bound")
+}
+
+// A host is busy by its own busy check, else by a busy group-scope check of
+// another host of its group, else by a stale host's group-scope check.
+func TestHostBusy(t *testing.T) {
+	job := func(scope protocol.BusyScope, busy bool, reason, err string) []protocol.BusyState {
+		return []protocol.BusyState{{Name: "job", Busy: busy, Reason: reason, Scope: scope, Error: err}}
+	}
+
+	b := newWorldBuilder(t)
+	b.host("d", 0)
+	b.host("c1", 0).Group = "ci"
+	b.host("c2", 0).Group = "ci"
+	b.host("c3", 0).Group = "ci"
+	b.host("s1", 0).Group = "snap"
+	b.host("s2", 0).Group = "snap"
+	b.get("c1").Status.Busy = job(protocol.BusyScopeGroup, true, "build", "")
+	b.get("c2").Status.Busy = job(protocol.BusyScopeHost, true, "", "exit status 2")
+	b.get("s1").Status.Busy = job(protocol.BusyScopeGroup, false, "", "")
+	b.get("s1").LastSeen = b.w.Now.Add(-b.w.Settings.HostStaleAfter.Std() - time.Second)
+
+	p := newPass(b.w)
+
+	assert.Empty(t, p.hosts["d"].busy)
+	assert.Equal(t, "job: build", p.hosts["c1"].busy, "a busy check of any scope holds back its host")
+	assert.Equal(t, "job: check failed", p.hosts["c2"].busy, "its own check first, without the error text")
+	assert.Equal(t, "job: build (on c1)", p.hosts["c3"].busy)
+	assert.Equal(t, "job: build (on c1)", p.hostGroups["ci"].busy)
+	assert.Empty(t, p.hosts["s1"].busy)
+	assert.Equal(t, "state unknown (s1 is stale)", p.hosts["s2"].busy)
+	assert.Empty(t, p.hostGroups[""].busy)
+}

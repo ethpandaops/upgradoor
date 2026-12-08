@@ -20,6 +20,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/controllertest"
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/scheduler"
+	"github.com/ethpandaops/upgradoor/pkg/controller/store"
 	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
@@ -894,6 +895,125 @@ func TestSyncAuditsIdentity(t *testing.T) {
 	assert.Equal(t, []string{"ethereum_node", "mev_relay"}, h.store.Host("lighthouse-geth-1").Roles)
 }
 
+// A host's group is its certificate's: stored, named in the registration
+// and audited when a new certificate moves the host.
+func TestSyncAuditsHostGroup(t *testing.T) {
+	h := newHarness(t, nil)
+	req := controllertest.SyncRequest()
+	sync := func(group string) {
+		t.Helper()
+
+		agent := controllertest.NewAgent(t, identity.CertificateSpec{Hostname: "runner-1", Group: group})
+		require.Equal(t, http.StatusOK, h.agentPost(agent, protocol.PathSync, req, controllertest.CallOpts{}).Code)
+	}
+
+	sync("runners")
+
+	audit := h.store.AuditEntries()
+	require.Len(t, audit, 1)
+	assert.Equal(t, "host.registered", audit[0].Action)
+	assert.Equal(t, "runners", audit[0].Detail["group"])
+	assert.Equal(t, "runners", h.store.Host("runner-1").Group)
+
+	// A new certificate of the same group changes only the certificate.
+	sync("runners")
+	require.Len(t, h.store.AuditEntries(), 2)
+
+	sync("")
+
+	audit = h.store.AuditEntries()
+	require.Len(t, audit, 4)
+	assert.Equal(t, "host.certificate-changed", audit[2].Action)
+
+	moved := audit[3]
+	assert.Equal(t, "host.group-changed", moved.Action)
+	assert.Equal(t, "agent:runner-1", moved.Actor)
+	assert.Equal(t, "runner-1", moved.Target)
+	assert.Equal(t, map[string]any{"group": "runners"}, moved.Detail["before"])
+	assert.Equal(t, map[string]any{"group": ""}, moved.Detail["after"])
+	assert.Empty(t, h.store.Host("runner-1").Group)
+}
+
+// Busy states keep the reported order, health checks are sorted; both drop
+// invalid and repeated names, are bounded and have their texts clipped.
+func TestSyncCleansBusyAndChecks(t *testing.T) {
+	h := newHarness(t, nil)
+	agent := validatorAgent(t)
+	long := strings.Repeat("x", protocol.MaxCheckText+10)
+
+	req := controllertest.SyncRequest()
+	req.Busy = []protocol.BusyState{
+		{Name: "snapshot", Busy: true, Reason: long, Scope: protocol.BusyScopeGroup},
+		{Name: "job", Scope: protocol.BusyScopeHost, Error: long},
+		{Name: "job", Busy: true, Scope: protocol.BusyScopeHost},
+		{Name: "Bad Name", Scope: protocol.BusyScopeHost},
+		{Name: "noscope", Scope: "fleet"},
+	}
+	req.Checks = []protocol.CheckResult{
+		{Name: "zeta", Healthy: true},
+		{Name: "alpha", Error: long},
+		{Name: "alpha", Healthy: true},
+		{Name: "Bad Name", Healthy: true},
+	}
+
+	for i := range protocol.MaxBusyChecks {
+		req.Busy = append(req.Busy, protocol.BusyState{Name: fmt.Sprintf("extra-%d", i), Scope: protocol.BusyScopeHost})
+	}
+
+	for i := range protocol.MaxChecks {
+		req.Checks = append(req.Checks, protocol.CheckResult{Name: fmt.Sprintf("extra-%02d", i), Healthy: true})
+	}
+
+	require.Equal(t, http.StatusOK, h.agentPost(agent, protocol.PathSync, req, controllertest.CallOpts{}).Code)
+
+	status := h.store.Host("lighthouse-geth-1").Status
+	clipped := long[:protocol.MaxCheckText]
+
+	require.Len(t, status.Busy, protocol.MaxBusyChecks)
+	assert.Equal(t, protocol.BusyState{
+		Name: "snapshot", Busy: true, Reason: clipped, Scope: protocol.BusyScopeGroup,
+	}, status.Busy[0])
+	assert.Equal(t, protocol.BusyState{Name: "job", Scope: protocol.BusyScopeHost, Error: clipped}, status.Busy[1])
+	assert.Equal(t, "extra-0", status.Busy[2].Name)
+
+	require.Len(t, status.Checks, protocol.MaxChecks)
+	assert.Equal(t, protocol.CheckResult{Name: "alpha", Error: clipped}, status.Checks[0])
+	assert.Equal(t, "extra-00", status.Checks[1].Name)
+	assert.Equal(t, "extra-14", status.Checks[protocol.MaxChecks-1].Name)
+}
+
+// Disks are kept with an absolute mount point and a size, the first of each
+// mount point, sorted and bounded, with clipped mount points and used and
+// available within the size.
+func TestSyncCleansDisks(t *testing.T) {
+	h := newHarness(t, nil)
+	agent := validatorAgent(t)
+	long := "/" + strings.Repeat("x", protocol.MaxDiskMount)
+
+	req := controllertest.SyncRequest()
+	req.Resources.Disks = []protocol.DiskStats{
+		{Mount: "/data", Total: 100, Used: 150, Available: 50},
+		{Mount: "/", Total: 100, Used: 40, Available: 70},
+		{Mount: "/", Total: 5},
+		{Mount: "relative", Total: 100},
+		{Mount: "/nothing"},
+		{Mount: long, Total: 100},
+	}
+
+	for i := range protocol.MaxDisks {
+		req.Resources.Disks = append(req.Resources.Disks, protocol.DiskStats{Mount: fmt.Sprintf("/y%02d", i), Total: 1})
+	}
+
+	require.Equal(t, http.StatusOK, h.agentPost(agent, protocol.PathSync, req, controllertest.CallOpts{}).Code)
+
+	disks := h.store.Host("lighthouse-geth-1").Status.Resources.Disks
+	require.Len(t, disks, protocol.MaxDisks)
+	assert.Equal(t, protocol.DiskStats{Mount: "/", Total: 100, Used: 40, Available: 60}, disks[0])
+	assert.Equal(t, protocol.DiskStats{Mount: "/data", Total: 100, Used: 100}, disks[1])
+	assert.Equal(t, long[:protocol.MaxDiskMount], disks[2].Mount)
+	assert.Equal(t, "/y00", disks[3].Mount)
+}
+
 // The holds a host reports are what it holds: the controller keeps them as
 // reported, one per valid holder in order, and adds none of its own.
 func TestSyncKeepsTheHoldsTheHostReports(t *testing.T) {
@@ -1679,4 +1799,38 @@ func TestCleanSSH(t *testing.T) {
 	}
 
 	assert.Len(t, cleanSSH(many).Closed, protocol.MaxSSHClosed)
+}
+
+// A sync that only confirms the row notifies the views when the host's
+// usage moved a step (views.UsageKey), and never nudges the scheduler.
+func TestRecordedNotifiesUsageSteps(t *testing.T) {
+	h := newHarness(t, nil)
+	now := controllertest.Epoch
+
+	synced := func(busy float64, rootUsed uint64) {
+		t.Helper()
+
+		req := controllertest.SyncRequest()
+		req.Resources = protocol.Resources{
+			CPU:   protocol.CPUStats{Busy: &busy},
+			Disks: []protocol.DiskStats{{Mount: "/", Total: 1000, Used: rootUsed, Available: 1000 - rootUsed}},
+		}
+		host := &fleet.Host{Name: "a", LastSeen: now, Status: req}
+
+		h.srv.pacer.ask("a", now, false, pace{idle: time.Minute, busy: time.Minute})
+		h.srv.recorded("a", &store.SyncResult{Host: host, PreviousSeen: now}, now)
+	}
+
+	synced(20, 401)
+	notified := h.notified.Load()
+
+	synced(24, 405)
+	assert.Equal(t, notified, h.notified.Load(), "within the steps")
+
+	synced(25, 405)
+	assert.Equal(t, notified+1, h.notified.Load(), "the next CPU step")
+
+	synced(25, 412)
+	assert.Equal(t, notified+2, h.notified.Load(), "the disk a percent fuller")
+	assert.Zero(t, h.sched.NudgeCount())
 }

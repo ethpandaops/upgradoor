@@ -1,4 +1,4 @@
-// Command upgradoor-controller is the per-devnet upgradoor controller and its key tool.
+// Command upgradoor-controller is the upgradoor controller of one fleet and its key tool.
 package main
 
 import (
@@ -35,7 +35,7 @@ func newRootCmd(log *logrus.Logger) *cobra.Command {
 
 	root := &cobra.Command{
 		Use:           "upgradoor-controller",
-		Short:         "The per-devnet upgradoor controller and its key tool",
+		Short:         "The upgradoor controller of one fleet and its key tool",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,

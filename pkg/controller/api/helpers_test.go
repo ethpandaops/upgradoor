@@ -18,6 +18,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/scheduler"
 	"github.com/ethpandaops/upgradoor/pkg/controller/store"
+	"github.com/ethpandaops/upgradoor/pkg/controller/views"
 	"github.com/ethpandaops/upgradoor/pkg/identity"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
@@ -59,6 +60,7 @@ func newHarness(t *testing.T, mod func(*Options)) *harness {
 		Beacon:          h.beacon,
 		Lookups:         &controllertest.Lookups{},
 		DefaultSettings: fleet.DefaultSettings(),
+		Modules:         views.Modules{Network: true, Teams: true},
 		Now:             h.clock.Now,
 		Registry:        h.reg,
 	}

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
@@ -40,17 +42,9 @@ func (s *sqliteStore) LoadSettings(
 		return defaults, fmt.Errorf("store: load settings: %w", err)
 	}
 
-	stored, err := json.Marshal(overrides)
-	if err != nil {
-		return defaults, fmt.Errorf("store: load settings: %w", err)
-	}
-
 	settings := defaults
 
-	decoder := json.NewDecoder(bytes.NewReader(stored))
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&settings); err != nil {
+	if err := decodeFields(overrides, &settings); err != nil {
 		return defaults, fmt.Errorf("store: load settings: %w", err)
 	}
 
@@ -62,12 +56,12 @@ func (s *sqliteStore) LoadSettings(
 //
 //nolint:gocritic // hugeParam: the by-value signature is fixed by the Store interface.
 func (s *sqliteStore) SaveSettings(ctx context.Context, defaults, settings fleet.Settings) error {
-	base, err := settingsFields(&defaults)
+	base, err := encodeFields(&defaults)
 	if err != nil {
 		return fmt.Errorf("store: save settings: %w", err)
 	}
 
-	wanted, err := settingsFields(&settings)
+	wanted, err := encodeFields(&settings)
 	if err != nil {
 		return fmt.Errorf("store: save settings: %w", err)
 	}
@@ -105,10 +99,90 @@ func (s *sqliteStore) SaveSettings(ctx context.Context, defaults, settings fleet
 	return nil
 }
 
-// settingsFields returns the JSON encoding of every field of settings, keyed
-// by its JSON name.
-func settingsFields(settings *fleet.Settings) (map[string]json.RawMessage, error) {
-	raw, err := json.Marshal(settings)
+// LoadHostGroupSettings returns the settings of every host group with
+// stored rows. Like LoadSettings, a row that is not a field of
+// fleet.HostGroupSettings or does not decode into it is an error.
+func (s *sqliteStore) LoadHostGroupSettings(ctx context.Context) (map[string]fleet.HostGroupSettings, error) {
+	rows := make(map[string]map[string]json.RawMessage, 8)
+
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		return queryRows(ctx, tx, `SELECT grp, key, value FROM group_settings`, nil,
+			func(row rowScanner) error {
+				var hostGroup, key, value string
+				if scanErr := row.Scan(&hostGroup, &key, &value); scanErr != nil {
+					return scanErr
+				}
+
+				if rows[hostGroup] == nil {
+					rows[hostGroup] = make(map[string]json.RawMessage, 8)
+				}
+
+				rows[hostGroup][key] = json.RawMessage(value)
+
+				return nil
+			})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: load host group settings: %w", err)
+	}
+
+	out := make(map[string]fleet.HostGroupSettings, len(rows))
+
+	for hostGroup, fields := range rows {
+		var gs fleet.HostGroupSettings
+		if err := decodeFields(fields, &gs); err != nil {
+			return nil, fmt.Errorf("store: load settings of host group %s: %w", hostGroup, err)
+		}
+
+		out[hostGroup] = gs
+	}
+
+	return out, nil
+}
+
+// SaveHostGroupSettings stores one row per field gs sets and removes the
+// group's other rows. A field equal to the global value is stored too: the
+// group keeps it when the global value changes.
+func (s *sqliteStore) SaveHostGroupSettings(
+	ctx context.Context, hostGroup string, gs *fleet.HostGroupSettings,
+) error {
+	if hostGroup == "" {
+		return errors.New("store: save host group settings: the default host group has no settings of its own")
+	}
+
+	fields, err := encodeFields(gs)
+	if err != nil {
+		return fmt.Errorf("store: save settings of host group %s: %w", hostGroup, err)
+	}
+
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		_, txErr := tx.ExecContext(ctx, `DELETE FROM group_settings WHERE grp = ?`, hostGroup)
+		if txErr != nil {
+			return txErr
+		}
+
+		for _, key := range slices.Sorted(maps.Keys(fields)) {
+			_, txErr = tx.ExecContext(ctx,
+				`INSERT INTO group_settings (grp, key, value) VALUES (?, ?, ?)`,
+				hostGroup, key, string(fields[key]))
+			if txErr != nil {
+				return fmt.Errorf("setting %s: %w", key, txErr)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("store: save settings of host group %s: %w", hostGroup, err)
+	}
+
+	return nil
+}
+
+// encodeFields returns the JSON encoding of every field v encodes, keyed by
+// its JSON name.
+func encodeFields(v any) (map[string]json.RawMessage, error) {
+	raw, err := json.Marshal(v)
 	if err != nil {
 		return nil, fmt.Errorf("encode settings: %w", err)
 	}
@@ -119,6 +193,20 @@ func settingsFields(settings *fleet.Settings) (map[string]json.RawMessage, error
 	}
 
 	return fields, nil
+}
+
+// decodeFields decodes the fields keyed by their JSON name into v; a key
+// that is not a field of v is an error.
+func decodeFields(fields map[string]json.RawMessage, v any) error {
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+
+	return decoder.Decode(v)
 }
 
 // DeployWindow returns the stored deployment window; the zero value when the

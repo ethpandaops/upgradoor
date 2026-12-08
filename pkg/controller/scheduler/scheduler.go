@@ -61,6 +61,17 @@ type Service interface {
 	PatchSettings(
 		ctx context.Context, actor string, apply func(settings *fleet.Settings) error,
 	) (settings fleet.Settings, changed bool, err error)
+	// HostGroupSettings returns the stored settings layers of the named host
+	// groups.
+	HostGroupSettings(ctx context.Context) (map[string]fleet.HostGroupSettings, error)
+	// PatchHostGroupSettings changes the settings layer of a named host group
+	// like PatchSettings: apply is given a copy of the stored layer, the
+	// result is validated over the global settings, stored and audited with
+	// before and after. The default group has no layer and is refused; a
+	// group need not have hosts.
+	PatchHostGroupSettings(
+		ctx context.Context, actor, hostGroup string, apply func(gs *fleet.HostGroupSettings) error,
+	) error
 
 	// Roll requests a manual image roll.
 	Roll(ctx context.Context, actor string, req RollRequest) (*ActionResult, error)
@@ -105,6 +116,9 @@ type Service interface {
 	Abort(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
 	// IgnoreGate lets one rollout's leases pass a closed network gate.
 	IgnoreGate(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
+	// IgnoreWindow lets one rollout's leases pass its host group's closed
+	// grant window.
+	IgnoreWindow(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
 	// IgnoreBudget lets one rollout's leases pass the budget and a closed
 	// network gate.
 	IgnoreBudget(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error)
@@ -152,8 +166,10 @@ type RollRequest struct {
 	IgnoreBudget bool `json:"ignoreBudget"`
 	// IgnoreGate passes a closed network gate; budget, host limit and order
 	// still apply. Audited.
-	IgnoreGate bool   `json:"ignoreGate"`
-	Reason     string `json:"reason"`
+	IgnoreGate bool `json:"ignoreGate"`
+	// IgnoreWindow passes the host group's closed grant window. Audited.
+	IgnoreWindow bool   `json:"ignoreWindow"`
+	Reason       string `json:"reason"`
 }
 
 // RebootRequest is the body of POST /api/v1/actions/reboot.
@@ -164,6 +180,7 @@ type RebootRequest struct {
 	Force        bool     `json:"force"`
 	IgnoreBudget bool     `json:"ignoreBudget"`
 	IgnoreGate   bool     `json:"ignoreGate"`
+	IgnoreWindow bool     `json:"ignoreWindow"`
 	Reason       string   `json:"reason"`
 }
 
@@ -281,9 +298,9 @@ type ClientPolicyRequest struct {
 	Reason string       `json:"reason"`
 }
 
-// ScopeRequest is the body of pause, resume, abort, ignore-gate and
-// ignore-budget. An empty Rollout means the global scope (pause and resume
-// only).
+// ScopeRequest is the body of pause, resume, abort, ignore-gate,
+// ignore-budget and ignore-window. An empty Rollout means the global scope
+// (pause and resume only).
 type ScopeRequest struct {
 	Rollout string `json:"rollout"`
 	Reason  string `json:"reason"`
@@ -342,6 +359,28 @@ type Plan struct {
 	Queue []QueueEntry `json:"queue"`
 	// Hosts is the per-host availability view, keyed by host name.
 	Hosts map[string]HostPlan `json:"hosts"`
+	// HostGroups is the per-host-group view, keyed by host group ("" is the
+	// default one). Budget above is the default group's; Gate is the one
+	// network gate and Paused the global pause.
+	HostGroups map[string]HostGroupPlan `json:"hostGroups"`
+}
+
+// HostGroupPlan is one host group's view.
+type HostGroupPlan struct {
+	Hosts  int    `json:"hosts"`
+	Budget Budget `json:"budget"`
+	// Paused is the group's pause setting, its own or the global one it
+	// inherits.
+	Paused bool `json:"paused"`
+	// Network: the network gate applies to the group.
+	Network bool `json:"network"`
+	// WindowOpen: the group's grant window is open; WindowNext is when it
+	// opens next while it is closed, nil when it has no next opening.
+	WindowOpen bool       `json:"windowOpen"`
+	WindowNext *time.Time `json:"windowNext,omitempty"`
+	// Busy is the first busy reason a group-scope check gives the other
+	// hosts of the group; empty when none does.
+	Busy string `json:"busy,omitempty"`
 }
 
 // DeployWindow is the state of the initial deployment window. While it is
@@ -418,8 +457,8 @@ type QueueEntry struct {
 	// Rollout is the ID of the rollout the reason is about: the one that is
 	// paused, halted, unapproved, waits at the gate, whose order the host
 	// waits in, or whose node work waits for the budget or the host limit.
-	// Empty when the reason is about the host or the fleet (hold, global
-	// pause, independent limit).
+	// Empty when the reason is about the host, its host group or the fleet
+	// (hold, busy, pause, grant window, independent limit).
 	Rollout string `json:"rollout,omitempty"`
 	// Rollouts are the IDs of the rollouts the host is a pending member of.
 	Rollouts []string `json:"rollouts"`
@@ -432,16 +471,22 @@ type WaitKind string
 // rollout proceeds; pull clears when the agent lets a failed pull be tried
 // again, or when the tag the host saw move on was looked up again; working clears when the operation the host works on without a lease
 // is over; gate clears when the network recovers; deploy-window clears when
-// the window ends; the others need somebody to act.
+// the window ends; window when the grant window opens; busy when the busy
+// check is no longer busy; the others need somebody to act.
 const (
 	WaitBudget    WaitKind = "budget"
 	WaitPull      WaitKind = "pull"
 	WaitHostLimit WaitKind = "host-limit"
 	// WaitPulls: maxConcurrentPulls leases with image work are granted or
 	// pulling.
-	WaitPulls         WaitKind = "pulls"
-	WaitOrder         WaitKind = "order"
-	WaitGate          WaitKind = "gate"
+	WaitPulls WaitKind = "pulls"
+	WaitOrder WaitKind = "order"
+	WaitGate  WaitKind = "gate"
+	// WaitWindow: the host group's grant window is closed.
+	WaitWindow WaitKind = "window"
+	// WaitBusy: a busy check of the host, or a group-scope one of another
+	// host of its group, is busy.
+	WaitBusy          WaitKind = "busy"
 	WaitVerb          WaitKind = "verb"
 	WaitHalted        WaitKind = "halted"
 	WaitApproval      WaitKind = "approval"
@@ -486,6 +531,10 @@ type HostPlan struct {
 	// NotReady says what a host without a lease is not ready for by its last
 	// sync: the node, a probe, or validators that did not attest.
 	NotReady string `json:"notReady,omitempty"`
+	// Busy says what keeps the host busy: a busy check of its own, a
+	// group-scope one of another host of its group, or such a host that is
+	// stale; empty when nothing does.
+	Busy string `json:"busy,omitempty"`
 	// HoldRequests are the hold and release-hold directives the host has not
 	// answered yet, oldest first.
 	HoldRequests []PendingHold `json:"holdRequests,omitempty"`

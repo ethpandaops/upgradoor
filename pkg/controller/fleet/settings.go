@@ -1,12 +1,14 @@
 package fleet
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
@@ -128,6 +130,9 @@ type Settings struct {
 	PauseAfterCanaryImage    bool `json:"pauseAfterCanaryImage"`
 	PauseAfterCanaryPackages bool `json:"pauseAfterCanaryPackages"`
 	PauseAfterCanaryReboot   bool `json:"pauseAfterCanaryReboot"`
+	// Canary lets one host of a rollout go alone until its first success.
+	// Off, a rollout has no canary stage and never pauses after one.
+	Canary bool `json:"canary"`
 
 	// ReadyPeerShare is the share (0-1) of the fleet's median peer count that
 	// each client of a host must have before its slot is released, next to
@@ -142,6 +147,13 @@ type Settings struct {
 
 	// Paused is the global pause: nothing new is granted.
 	Paused bool `json:"paused"`
+
+	// GrantWindow is when new leases are granted; no spans is always.
+	GrantWindow GrantWindow `json:"grantWindow"`
+
+	// imageFromHostGroup: PolicyImage is a host group's and decides every
+	// image rollout (see For).
+	imageFromHostGroup bool
 }
 
 // DefaultSettings returns the built-in defaults.
@@ -163,6 +175,7 @@ func DefaultSettings() Settings {
 		PolicyImage:             PolicyAuto,
 		PolicyPackages:          PolicyAuto,
 		PolicyReboot:            PolicyManual,
+		Canary:                  true,
 		LookupInterval:          Duration(5 * time.Minute),
 	}
 }
@@ -377,6 +390,8 @@ const (
 	PolicySourceDefault PolicySource = "default"
 	// PolicySourceDeploy: every target is an Ansible deploy, always auto.
 	PolicySourceDeploy PolicySource = "deploy"
+	// PolicySourceHostGroup: the host group's policyImage.
+	PolicySourceHostGroup PolicySource = "group"
 )
 
 // ActionPolicies is a policy per host action. In JSON it is always an
@@ -438,6 +453,10 @@ func (s *Settings) ImagePolicy(team string, kind protocol.ContainerKind) (Policy
 // kind's entry in PolicyKinds (KindOther for the empty kind), else
 // PolicyImage.
 func (s *Settings) KindPolicy(kind protocol.ContainerKind) (Policy, PolicySource) {
+	if s.imageFromHostGroup {
+		return s.PolicyImage, PolicySourceHostGroup
+	}
+
 	key := cmp.Or(string(kind), KindOther)
 	if p, ok := s.PolicyKinds[key]; ok {
 		return p, PolicySourceKind
@@ -482,20 +501,26 @@ func (s *Settings) RolloutPolicy(r *Rollout) Policy {
 }
 
 // Equal reports whether two settings are the same; no client, kind or
-// action policies and an empty set of them are.
+// action policies or window spans and an empty set of them are.
 func (s *Settings) Equal(o *Settings) bool {
 	a, b := *s, *o
 	a.PolicyClients, b.PolicyClients = nil, nil
 	a.PolicyKinds, b.PolicyKinds = nil, nil
 	a.ActionPolicies, b.ActionPolicies = nil, nil
+	a.GrantWindow, b.GrantWindow = GrantWindow{}, GrantWindow{}
 
 	return reflect.DeepEqual(a, b) && s.PolicyClients.Equal(o.PolicyClients) &&
-		maps.Equal(s.PolicyKinds, o.PolicyKinds) && maps.Equal(s.ActionPolicies, o.ActionPolicies)
+		maps.Equal(s.PolicyKinds, o.PolicyKinds) && maps.Equal(s.ActionPolicies, o.ActionPolicies) &&
+		s.GrantWindow.Equal(o.GrantWindow)
 }
 
 // PauseAfterCanaryFor reports whether a rollout that serves needs of the kind
-// is paused when it has its first success.
+// is paused when it has its first success; never without a canary.
 func (s *Settings) PauseAfterCanaryFor(kind protocol.NeedKind) bool {
+	if !s.Canary {
+		return false
+	}
+
 	switch kind {
 	case protocol.NeedImage, protocol.NeedSpec:
 		return s.PauseAfterCanaryImage
@@ -591,6 +616,10 @@ func (s *Settings) Validate() error {
 		return errors.New("lookupInterval must be between 30s and 24h")
 	}
 
+	if err := s.GrantWindow.Validate(); err != nil {
+		return err
+	}
+
 	return s.validatePolicies()
 }
 
@@ -652,4 +681,286 @@ func (s *Settings) validatePolicies() error {
 	}
 
 	return nil
+}
+
+// HostGroupSettings are the settings a host group sets for itself. A nil
+// field, and an action not listed, inherits the global value. The default
+// host group has none.
+type HostGroupSettings struct {
+	MaxUnavailablePercent    *float64       `json:"maxUnavailablePercent,omitempty"`
+	MaxLeasedPercent         *float64       `json:"maxLeasedPercent,omitempty"`
+	MaxIndependentPercent    *float64       `json:"maxIndependentPercent,omitempty"`
+	ReadyStableFor           *Duration      `json:"readyStableFor,omitempty"`
+	ReadinessTimeout         *Duration      `json:"readinessTimeout,omitempty"`
+	MinPeers                 *int           `json:"minPeers,omitempty"`
+	PolicyImage              *Policy        `json:"policyImage,omitempty"`
+	PolicyPackages           *Policy        `json:"policyPackages,omitempty"`
+	PolicyReboot             *Policy        `json:"policyReboot,omitempty"`
+	ActionPolicies           ActionPolicies `json:"actionPolicies,omitempty"`
+	PauseAfterCanaryImage    *bool          `json:"pauseAfterCanaryImage,omitempty"`
+	PauseAfterCanaryPackages *bool          `json:"pauseAfterCanaryPackages,omitempty"`
+	PauseAfterCanaryReboot   *bool          `json:"pauseAfterCanaryReboot,omitempty"`
+	Canary                   *bool          `json:"canary,omitempty"`
+	Paused                   *bool          `json:"paused,omitempty"`
+	GrantWindow              *GrantWindow   `json:"grantWindow,omitempty"`
+}
+
+// Empty reports whether the host group sets nothing.
+func (g *HostGroupSettings) Empty() bool {
+	if g == nil {
+		return true
+	}
+
+	c := *g
+	c.ActionPolicies = nil
+
+	return len(g.ActionPolicies) == 0 && reflect.ValueOf(c).IsZero()
+}
+
+// Clone returns a deep copy.
+func (g *HostGroupSettings) Clone() HostGroupSettings {
+	out := HostGroupSettings{
+		MaxUnavailablePercent:    clonePtr(g.MaxUnavailablePercent),
+		MaxLeasedPercent:         clonePtr(g.MaxLeasedPercent),
+		MaxIndependentPercent:    clonePtr(g.MaxIndependentPercent),
+		ReadyStableFor:           clonePtr(g.ReadyStableFor),
+		ReadinessTimeout:         clonePtr(g.ReadinessTimeout),
+		MinPeers:                 clonePtr(g.MinPeers),
+		PolicyImage:              clonePtr(g.PolicyImage),
+		PolicyPackages:           clonePtr(g.PolicyPackages),
+		PolicyReboot:             clonePtr(g.PolicyReboot),
+		ActionPolicies:           maps.Clone(g.ActionPolicies),
+		PauseAfterCanaryImage:    clonePtr(g.PauseAfterCanaryImage),
+		PauseAfterCanaryPackages: clonePtr(g.PauseAfterCanaryPackages),
+		PauseAfterCanaryReboot:   clonePtr(g.PauseAfterCanaryReboot),
+		Canary:                   clonePtr(g.Canary),
+		Paused:                   clonePtr(g.Paused),
+	}
+
+	if g.GrantWindow != nil {
+		out.GrantWindow = &GrantWindow{Spans: make([]WindowSpan, 0, len(g.GrantWindow.Spans))}
+		for _, sp := range g.GrantWindow.Spans {
+			sp.Days = slices.Clone(sp.Days)
+			out.GrantWindow.Spans = append(out.GrantWindow.Spans, sp)
+		}
+	}
+
+	return out
+}
+
+// For returns the effective settings of a host group: s with what gs sets.
+// Action policies merge per action. A group's policyImage decides every image
+// rollout of the group, before the client and kind policies, which the
+// result drops. gs is valid when the result validates.
+func (s *Settings) For(gs *HostGroupSettings) Settings {
+	out := *s
+	if gs == nil {
+		return out
+	}
+
+	setFrom(&out.MaxUnavailablePercent, gs.MaxUnavailablePercent)
+	setFrom(&out.MaxLeasedPercent, gs.MaxLeasedPercent)
+	setFrom(&out.MaxIndependentPercent, gs.MaxIndependentPercent)
+	setFrom(&out.ReadyStableFor, gs.ReadyStableFor)
+	setFrom(&out.ReadinessTimeout, gs.ReadinessTimeout)
+	setFrom(&out.MinPeers, gs.MinPeers)
+	setFrom(&out.PolicyPackages, gs.PolicyPackages)
+	setFrom(&out.PolicyReboot, gs.PolicyReboot)
+	setFrom(&out.PauseAfterCanaryImage, gs.PauseAfterCanaryImage)
+	setFrom(&out.PauseAfterCanaryPackages, gs.PauseAfterCanaryPackages)
+	setFrom(&out.PauseAfterCanaryReboot, gs.PauseAfterCanaryReboot)
+	setFrom(&out.Canary, gs.Canary)
+	setFrom(&out.Paused, gs.Paused)
+	setFrom(&out.GrantWindow, gs.GrantWindow)
+
+	if gs.PolicyImage != nil {
+		out.PolicyImage = *gs.PolicyImage
+		out.PolicyClients, out.PolicyKinds = nil, nil
+		out.imageFromHostGroup = true
+	}
+
+	if len(gs.ActionPolicies) > 0 {
+		out.ActionPolicies = make(ActionPolicies, len(s.ActionPolicies)+len(gs.ActionPolicies))
+		maps.Copy(out.ActionPolicies, s.ActionPolicies)
+		maps.Copy(out.ActionPolicies, gs.ActionPolicies)
+	}
+
+	return out
+}
+
+func setFrom[T any](dst, v *T) {
+	if v != nil {
+		*dst = *v
+	}
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+
+	v := *p
+
+	return &v
+}
+
+// GrantWindow is a recurring weekly schedule in UTC of when new leases are
+// granted. No spans is always open.
+type GrantWindow struct {
+	Spans []WindowSpan `json:"spans,omitempty"`
+}
+
+// WindowSpan opens a GrantWindow at Start on each of Days for Duration. A
+// span may run past midnight and past the end of the week.
+type WindowSpan struct {
+	// Days are "mon".."sun", at least one.
+	Days []string `json:"days"`
+	// Start is "HH:MM" in UTC.
+	Start    string   `json:"start"`
+	Duration Duration `json:"duration"`
+}
+
+// Bounds of a GrantWindow.
+const (
+	MaxWindowSpans    = 32
+	MinWindowDuration = 15 * time.Minute
+	MaxWindowDuration = 24 * time.Hour
+)
+
+// weekdays are the day names of WindowSpan.Days, indexed by time.Weekday.
+var weekdays = [...]string{"sun", "mon", "tue", "wed", "thu", "fri", "sat"}
+
+// UnmarshalJSON implements json.Unmarshaler: the object replaces what was
+// there, and no spans is nil.
+func (w *GrantWindow) UnmarshalJSON(b []byte) error {
+	type plain GrantWindow
+
+	var v plain
+
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&v); err != nil {
+		return fmt.Errorf("grantWindow must be an object with a list of spans: %w", err)
+	}
+
+	if len(v.Spans) == 0 {
+		v.Spans = nil
+	}
+
+	*w = GrantWindow(v)
+
+	return nil
+}
+
+// Equal reports whether both have the same spans.
+func (w GrantWindow) Equal(o GrantWindow) bool {
+	return slices.EqualFunc(w.Spans, o.Spans, func(a, b WindowSpan) bool {
+		return slices.Equal(a.Days, b.Days) && a.Start == b.Start && a.Duration == b.Duration
+	})
+}
+
+// Open reports whether the window is open at now.
+func (w GrantWindow) Open(now time.Time) bool {
+	if len(w.Spans) == 0 {
+		return true
+	}
+
+	now = now.UTC()
+	open := false
+
+	for i := range w.Spans {
+		w.Spans[i].lastStarts(now, func(start time.Time) {
+			open = open || now.Before(start.Add(w.Spans[i].Duration.Std()))
+		})
+	}
+
+	return open
+}
+
+// Next returns the next opening of a span after now; ok is false when there
+// are no spans.
+func (w GrantWindow) Next(now time.Time) (opens time.Time, ok bool) {
+	now = now.UTC()
+
+	for i := range w.Spans {
+		w.Spans[i].lastStarts(now, func(start time.Time) {
+			next := start.AddDate(0, 0, 7)
+			if !ok || next.Before(opens) {
+				opens, ok = next, true
+			}
+		})
+	}
+
+	return opens, ok
+}
+
+// Validate checks the spans.
+func (w GrantWindow) Validate() error {
+	if len(w.Spans) > MaxWindowSpans {
+		return fmt.Errorf("grantWindow lists more than %d spans", MaxWindowSpans)
+	}
+
+	for i := range w.Spans {
+		sp := &w.Spans[i]
+
+		if len(sp.Days) == 0 {
+			return errors.New("grantWindow: a span needs at least one day")
+		}
+
+		seen := make(map[string]bool, len(sp.Days))
+
+		for _, day := range sp.Days {
+			if !slices.Contains(weekdays[:], day) || seen[day] {
+				return fmt.Errorf("grantWindow: %q is not a day (mon..sun) or is listed twice", day)
+			}
+
+			seen[day] = true
+		}
+
+		if _, ok := sp.offset(); !ok {
+			return fmt.Errorf("grantWindow: start %q is not HH:MM", sp.Start)
+		}
+
+		if sp.Duration.Std() < MinWindowDuration || sp.Duration.Std() > MaxWindowDuration {
+			return errors.New("grantWindow: duration must be between 15m and 24h")
+		}
+	}
+
+	return nil
+}
+
+// offset is Start as the time after midnight.
+func (sp *WindowSpan) offset() (time.Duration, bool) {
+	at, err := time.Parse("15:04", sp.Start)
+	if err != nil || len(sp.Start) != len("15:04") {
+		return 0, false
+	}
+
+	return time.Duration(at.Hour())*time.Hour + time.Duration(at.Minute())*time.Minute, true
+}
+
+// lastStarts calls fn with the latest start at or before now (UTC) for each
+// day of the span.
+func (sp *WindowSpan) lastStarts(now time.Time, fn func(time.Time)) {
+	offset, ok := sp.offset()
+	if !ok {
+		return
+	}
+
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+
+	for _, day := range sp.Days {
+		wd := slices.Index(weekdays[:], day)
+		if wd < 0 {
+			continue
+		}
+
+		start := midnight.AddDate(0, 0, -((int(now.Weekday()) - wd + 7) % 7)).Add(offset)
+		if start.After(now) {
+			start = start.AddDate(0, 0, -7)
+		}
+
+		fn(start)
+	}
 }

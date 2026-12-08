@@ -104,12 +104,19 @@ func TestLoadConfigAppliesTheDefaults(t *testing.T) {
 	assert.False(t, cfg.SSHLogins.Enabled, "the SSH login history is off by default")
 	assert.Equal(t, 168*time.Hour, cfg.SSHLogins.Backlog)
 	assert.Equal(t, "/etc/upgradoor/ssh-keys.json", cfg.SSHLogins.KeyMap)
+
+	cfg, err = LoadConfig(writeConfig(t, "controller:\n  url: https://upgradoor.example\n"+
+		"  allowUnsignedAnswers: true\ndocker:\n  enabled: false\nverbs: [packages, reboot]\n"))
+	require.NoError(t, err)
+	assert.True(t, cfg.defaulted(), "a disabled docker section needs no defaults")
+	assert.Empty(t, cfg.Host.Docker.AuthFile)
 }
 
 func TestLoadConfigRefusesWhatItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 
 	head := "controller:\n  url: https://upgradoor.example\n  allowUnsignedAnswers: true\n"
+	noDocker := "docker:\n  enabled: false\n"
 
 	for name, tt := range map[string]struct {
 		yaml string
@@ -135,6 +142,13 @@ func TestLoadConfigRefusesWhatItDoesNotKnow(t *testing.T) {
 		"a role that is no name":      {head + "roles: [a/b]\n", "roles"},
 		"a relative key map":          {head + "sshLogins:\n  keyMap: keys.json\n", "sshLogins.keyMap"},
 		"an unknown sshLogins key":    {head + "sshLogins:\n  users: [devops]\n", "not found"},
+		"roll without docker":         {head + noDocker + "verbs: [roll]\n", "verbs: roll not allowed without Docker"},
+		"defaultPolicy roll without docker": {head + noDocker + "defaultPolicy: roll\n",
+			"defaultPolicy: roll not allowed without Docker"},
+		"a kind roll without docker": {head + noDocker + "kindPolicies:\n  el: {roll: true}\n",
+			"kindPolicies.el.roll: true not allowed without Docker"},
+		"overrides without docker": {head + noDocker + "overridesFile: /home/devops/overrides.yaml\n",
+			"overridesFile: not allowed without Docker"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -34,7 +34,7 @@ const (
 func (s *Handler) actions() map[string]UserHandler {
 	sched := s.opts.Scheduler
 
-	return map[string]UserHandler{
+	actions := map[string]UserHandler{
 		"roll":   action(s, needRoll, validateRoll, sched.Roll),
 		"reboot": action(s, needManage[scheduler.RebootRequest], validateReboot, sched.Reboot),
 		// A configured host action; permitted per host: see handleHostAction.
@@ -47,11 +47,7 @@ func (s *Handler) actions() map[string]UserHandler {
 		// Instructions for a host's overrides file; its agent decides.
 		"image-override": action(s, needImageOverride, validateImageOverride, sched.ImageOverride),
 		"flag-override":  action(s, needFlagOverride, validateFlagOverride, sched.FlagOverride),
-		// Many hosts at once, each judged alone: see handleClientOverride.
-		"client-override": s.handleClientOverride,
-		// The image policy of one client.
-		"client-policy": action(s, needClientPolicy, validateClientPolicy, sched.SetClientPolicy),
-		"forget":        action(s, needAdmin[scheduler.HoldRequest], validateHostsRequest, sched.Forget),
+		"forget":         action(s, needAdmin[scheduler.HoldRequest], validateHostsRequest, sched.Forget),
 		// Ask for the end of one open lease: it is marked, and ends as cancelled.
 		"end-lease": action(s, needEndLease, validateEndLease, sched.EndLease),
 		"pause":     action(s, needScope, validateScope(false), sched.Pause),
@@ -65,8 +61,18 @@ func (s *Handler) actions() map[string]UserHandler {
 		// Whoever may approve the rollout: see allowApproval.
 		"ignore-gate":   s.handleIgnoreGate,
 		"ignore-budget": s.handleIgnoreBudget,
+		"ignore-window": s.handleIgnoreWindow,
 		"approve-lease": s.handleApproveLease,
 	}
+
+	if s.opts.Modules.Teams {
+		// Many hosts at once, each judged alone: see handleClientOverride.
+		actions["client-override"] = s.handleClientOverride
+		// The image policy of one client.
+		actions["client-policy"] = action(s, needClientPolicy, validateClientPolicy, sched.SetClientPolicy)
+	}
+
+	return actions
 }
 
 // needRoll: manage, or team_manage for the containers the roll touches.

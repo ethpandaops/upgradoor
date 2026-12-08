@@ -19,7 +19,7 @@ const startTimeout = 2 * time.Minute
 const reasonStepCancelled = "cancelled: the lease was ended before this step had begun"
 
 // bringBack runs the starting and verifying phases of a disruptive operation
-// and ends it; it also runs after a failure or cancel.
+// and the restore hook, and ends it; it also runs after a failure or cancel.
 func (o *operation) bringBack(ctx context.Context) error {
 	rec := o.r.st.current()
 	if rec == nil {
@@ -41,9 +41,28 @@ func (o *operation) bringBack(ctx context.Context) error {
 		}
 	}
 
+	o.restore(context.WithoutCancel(ctx), rec)
 	o.finish()
 
 	return nil
+}
+
+// restore runs the restore hook owed since a drain was started, on every way
+// out of the operation; one cut short by a restart runs again.
+func (o *operation) restore(ctx context.Context, rec *Record) {
+	hook := o.r.deps.Policy.Hooks.Restore
+	if hook == nil || !rec.DrainStarted || (rec.Operation.Hooks != nil && rec.Operation.Hooks.Restore != nil) {
+		return
+	}
+
+	o.setPhase(protocol.PhaseRestoring)
+
+	res, why := o.runHook(ctx, "restore", hook)
+	if why != "" {
+		o.fail(why)
+	}
+
+	o.apply(func(c *content) { hookResults(c.Current).Restore = &res })
 }
 
 // startContainers starts the containers that ran before the operation,

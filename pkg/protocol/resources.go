@@ -5,6 +5,35 @@ package protocol
 type Resources struct {
 	CPU    CPUStats    `json:"cpu"`
 	Memory MemoryStats `json:"memory"`
+	// Disks are the writable block-backed filesystems, one per device,
+	// sorted by mount point, at most MaxDisks.
+	Disks []DiskStats `json:"disks,omitempty"`
+}
+
+// MaxDisks bounds Resources.Disks.
+const MaxDisks = 16
+
+// MaxDiskMount bounds DiskStats.Mount in bytes.
+const MaxDiskMount = 256
+
+// DiskStats is one filesystem in bytes, as df counts it. Available is what
+// is left to unprivileged writers: Total-Used without the reserved blocks.
+type DiskStats struct {
+	Mount     string `json:"mount"`
+	Total     uint64 `json:"total"`
+	Used      uint64 `json:"used"`
+	Available uint64 `json:"available"`
+}
+
+// UsedPercent is df's Use%: used against used plus available, rounded up;
+// false when unknown.
+func (d DiskStats) UsedPercent() (int, bool) {
+	whole := d.Used + d.Available
+	if whole == 0 {
+		return 0, false
+	}
+
+	return int((d.Used*100 + whole - 1) / whole), true
 }
 
 // CPUStats is the host's processor use.

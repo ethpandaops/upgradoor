@@ -42,6 +42,8 @@ type Agent interface {
 type Status struct {
 	Host    string `json:"host"`
 	Network string `json:"network"`
+	// Group is the host group; empty for the default one.
+	Group   string `json:"group,omitempty"`
 	Version string `json:"version"`
 	// At is when the agent last looked at the host.
 	At    time.Time       `json:"at"`
@@ -50,6 +52,9 @@ type Status struct {
 	// Containers are the managed containers.
 	Containers []Container     `json:"containers"`
 	Needs      []protocol.Need `json:"needs"`
+	// Busy and Checks are the busy states and check results last reported.
+	Busy   []protocol.BusyState   `json:"busy,omitempty"`
+	Checks []protocol.CheckResult `json:"checks,omitempty"`
 	// Queue is the controller's last word on why the host waits.
 	Queue *protocol.Queue `json:"queue,omitempty"`
 	// Lease and Operation are the lease the agent holds and its work on it.

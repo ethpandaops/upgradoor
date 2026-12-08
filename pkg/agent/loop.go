@@ -277,6 +277,8 @@ func (a *agent) report(ctx context.Context, view *plan.View) *protocol.SyncReque
 		Hold:            view.Hold,
 		Containers:      slices.Clone(view.Containers),
 		Node:            a.host.Probe(ctx),
+		Busy:            a.host.Busy(ctx),
+		Checks:          a.host.Checks(ctx),
 		Needs:           plan.Needs(&a.cfg.Policy, view, manual),
 		DirectiveAcks:   a.state.Acks(a.directives.repeated),
 		Tags:            a.tags,
@@ -392,8 +394,8 @@ func (a *agent) publish(
 	a.rolls.Follow(&progress)
 
 	status := local.Status{
-		Host: a.hostName, Network: a.network, Version: a.version, At: a.now().UTC(),
-		Verbs: a.cfg.Policy.ReportedVerbs(), Hold: view.Hold,
+		Host: a.hostName, Network: a.network, Group: a.hostGroup, Version: a.version, At: a.now().UTC(),
+		Verbs: a.cfg.Policy.ReportedVerbs(), Hold: view.Hold, Busy: req.Busy, Checks: req.Checks,
 		Containers: local.ContainersOf(view),
 		Needs:      plan.CloneNeeds(req.Needs), Lease: progress.Lease, Operation: progress.Operation,
 		OverridesFile: a.files.Path(), OverridesError: view.OverridesError,

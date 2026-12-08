@@ -23,6 +23,8 @@
 //	PUT  /api/v1/settings              user     fleet.Settings -> SettingsBody
 //	GET  /api/v1/settings/sources      admin    -> DataSources
 //	POST /api/v1/settings/sources/validator-ranges/refresh  admin  {} -> ValidatorRangesRefresh
+//	GET  /api/v1/host-groups           admin    -> HostGroups
+//	PUT  /api/v1/host-groups/{group}/settings  admin  fleet.HostGroupSettings, null inherits -> HostGroups
 //	GET  /api/v1/audit?who=&actor=&target=&kind=&group=&action=&from=&to=&q=&before=&limit=&actors=   user -> Audit
 //	GET  /api/v1/slots?window=         user     -> SlotHistory
 //	GET  /api/v1/ssh-logins?view=&host=&identity=&fingerprint=&user=&from=&to=&unknown=&open=&cursor=&limit=   audit -> SSHLogins
@@ -43,6 +45,7 @@
 //	POST /api/v1/actions/end-lease     user     scheduler.EndLeaseRequest     -> scheduler.ActionResult
 //	POST /api/v1/actions/ignore-gate   user     scheduler.ScopeRequest        -> scheduler.ActionResult
 //	POST /api/v1/actions/ignore-budget user     scheduler.ScopeRequest        -> scheduler.ActionResult
+//	POST /api/v1/actions/ignore-window user     scheduler.ScopeRequest        -> scheduler.ActionResult
 //	POST /api/v1/actions/approve-lease user     scheduler.ApproveLeaseRequest -> scheduler.ActionResult
 //
 //	GET  /metrics                      Prometheus
@@ -87,6 +90,18 @@ type Config struct {
 	// subresource integrity hash; absent when there is none.
 	UIScript          string `json:"uiScript,omitempty"`
 	UIScriptIntegrity string `json:"uiScriptIntegrity,omitempty"`
+	// Modules are the optional features this controller runs.
+	Modules Modules `json:"modules"`
+}
+
+// Modules are the optional features of a controller.
+type Modules struct {
+	// Network: an Ethereum network is watched (beacon gate, slots,
+	// validators).
+	Network bool `json:"network"`
+	// Teams: the client teams own containers and act on them through the
+	// team_* features; the clients views and actions exist.
+	Teams bool `json:"teams"`
 }
 
 // PublicImageRef is the public description of one running image.
@@ -138,7 +153,9 @@ type PublicImages struct {
 
 // HostSummary is one row of the authenticated host table.
 type HostSummary struct {
-	Name  string   `json:"name"`
+	Name string `json:"name"`
+	// Group is the host's host group; absent for the default one.
+	Group string   `json:"group,omitempty"`
 	Roles []string `json:"roles"`
 	// Validators is the number of the host's validators active on chain, as
 	// the scheduler's plan counts them (HostPlan.Weight).
@@ -180,9 +197,14 @@ type HostSummary struct {
 	// Actions are the host actions its agent.yaml defines, as it reports
 	// them.
 	Actions []protocol.ActionInfo `json:"actions"`
+	// Busy are the host's busy checks and Checks its health checks, as it
+	// reports them. What keeps the host busy as the scheduler sees it is
+	// Plan.Busy.
+	Busy   []protocol.BusyState   `json:"busy,omitempty"`
+	Checks []protocol.CheckResult `json:"checks,omitempty"`
 
-	// Plan is the scheduler's view: slot state, attesting validators and
-	// waiting reason.
+	// Plan is the scheduler's view: slot state, attesting validators,
+	// waiting and busy reason.
 	Plan scheduler.HostPlan `json:"plan"`
 }
 
@@ -192,6 +214,7 @@ type HostSummary struct {
 // full, the broken marks) is in the host's details.
 type HostListing struct {
 	Name          string             `json:"name"`
+	Group         string             `json:"group,omitempty"`
 	Roles         []string           `json:"roles"`
 	Validators    uint64             `json:"validators"`
 	LastSeen      time.Time          `json:"lastSeen"`
@@ -216,6 +239,10 @@ type HostListing struct {
 	Plan  scheduler.HostPlan `json:"plan"`
 	// Actions are the host's actions (HostSummary.Actions).
 	Actions []protocol.ActionInfo `json:"actions"`
+	// ChecksTotal is the number of the host's health checks; ChecksFailing
+	// names those that are not healthy.
+	ChecksTotal   int      `json:"checksTotal,omitempty"`
+	ChecksFailing []string `json:"checksFailing,omitempty"`
 }
 
 // HostUsage is a host's resource use in whole percents, which is what the
@@ -226,6 +253,16 @@ type HostUsage struct {
 	CPU *int `json:"cpu,omitempty"`
 	// Memory is the share not available; absent when unknown.
 	Memory *int `json:"memory,omitempty"`
+	// Disk is the Use% of the fullest filesystem; absent when the agent
+	// reports none. Disks are the filesystems the agent reports.
+	Disk  *int        `json:"disk,omitempty"`
+	Disks []DiskUsage `json:"disks,omitempty"`
+}
+
+// DiskUsage is a filesystem in brief: its mount point and Use%.
+type DiskUsage struct {
+	Mount string `json:"mount"`
+	Used  int    `json:"used"`
 }
 
 // ContainerName is the name of a container in a listing. Names repeat from
@@ -322,6 +359,41 @@ type SettingsBody struct {
 	Defaults fleet.Settings `json:"defaults"`
 	// Kinds are the kinds of the managed containers of the fleet (FleetKinds).
 	Kinds []protocol.ContainerKind `json:"kinds"`
+}
+
+// HostGroupView is a host group's settings: an entry of GET
+// /api/v1/host-groups.
+type HostGroupView struct {
+	// Name is the host group's name; "" is the default group.
+	Name string `json:"name"`
+	// Settings are what the group sets itself (null clears a setting in a
+	// PUT); empty for the default group, whose settings are the global ones.
+	Settings fleet.HostGroupSettings `json:"settings"`
+	// Effective are the global settings with Settings over them
+	// (fleet.Settings.For).
+	Effective fleet.Settings `json:"effective"`
+	// Kinds are the kinds of the managed containers of the group's hosts
+	// (FleetKinds).
+	Kinds []protocol.ContainerKind `json:"kinds"`
+}
+
+// HostGroups is the body of GET and the answer of PUT
+// /api/v1/host-groups/{group}/settings: every host group that has hosts or
+// settings of its own, the default group first.
+type HostGroups struct {
+	Groups []HostGroupView `json:"groups"`
+}
+
+// HostGroupEffective is what a host group's header shows of its effective
+// settings; a setting the group does not set itself (HostGroupSettings) is
+// the global one.
+type HostGroupEffective struct {
+	PolicyImage      fleet.Policy      `json:"policyImage"`
+	PolicyPackages   fleet.Policy      `json:"policyPackages"`
+	PolicyReboot     fleet.Policy      `json:"policyReboot"`
+	MaxLeasedPercent float64           `json:"maxLeasedPercent"`
+	Canary           bool              `json:"canary"`
+	GrantWindow      fleet.GrantWindow `json:"grantWindow"`
 }
 
 // Audit is the body of GET /api/v1/audit.

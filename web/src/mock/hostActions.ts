@@ -140,12 +140,23 @@ function selected(
   return { hosts, rejected, refused };
 }
 
+/** severalGroups is the scheduler's refusal of hosts of several host groups; undefined for one group. */
+export function severalGroups(hosts: readonly HostDetail[]): string | undefined {
+  const groups = [...new Set(hosts.map(h => h.group || 'default'))].sort();
+  return groups.length > 1
+    ? `scheduler: invalid action: hosts of several groups selected: ${groups.join(', ')}`
+    : undefined;
+}
+
 /** startHostAction serves POST /api/v1/actions/host-action. */
 export function startHostAction(ctx: HostActionContext, login: Login, body: unknown): ActionResult {
   const req = body as HostActionRequest;
   if (typeof req.action !== 'string' || req.action === '') throw new MockHostActionError(400, 'invalid action name ""');
   const selections = [list(req.hosts).length > 0, Boolean(req.client), req.all === true].filter(Boolean).length;
   if (selections !== 1) throw new MockHostActionError(400, 'give exactly one of hosts, client and all');
+
+  const several = severalGroups(list(req.hosts).flatMap(name => ctx.data.hosts.get(name) ?? []));
+  if (several) throw new MockHostActionError(409, several);
 
   const { hosts, rejected, refused } = selected(ctx.data, login, req);
   if (hosts.length === 0) {
@@ -254,6 +265,7 @@ export function startHostAction(ctx: HostActionContext, login: Login, body: unkn
     force: false,
     ignoreBudget: false,
     ignoreGate: req.ignoreGate === true,
+    ignoreWindow: false,
     canary: hosts[0]?.name,
     createdBy: ctx.actor,
     createdAt: at(100),

@@ -79,9 +79,12 @@ func (f *Store) RecordSync(_ context.Context, sync *store.HostSync) (*store.Sync
 		res.Created = true
 	} else if host.CertHash != sync.Cert.Hash {
 		res.PreviousCertHash = host.CertHash
+		res.PreviousGroup = host.Group
+		res.GroupChanged = host.Group != sync.Cert.Group
 	}
 
 	host.CertHash = sync.Cert.Hash
+	host.Group = sync.Cert.Group
 
 	// Like the real store: a sync without a request keeps the roles.
 	switch {
@@ -601,7 +604,7 @@ func auditMatches(f *store.AuditFilter, e *fleet.AuditEntry) bool {
 
 	inGroup := func(g fleet.AuditGroup) bool {
 		if g == fleet.AuditGroupSettings {
-			return settings
+			return settings || strings.HasPrefix(e.Target, fleet.AuditTargetHostGroupPrefix)
 		}
 
 		return !settings && info.Group == g

@@ -59,6 +59,12 @@ type World struct {
 	// measures from the last sync alone.
 	Since    time.Time
 	Settings fleet.Settings
+	// HostGroupSettings are the stored settings layers of the named host
+	// groups.
+	HostGroupSettings map[string]fleet.HostGroupSettings
+	// NetworkBinds reports whether a host group is bound to the network;
+	// nil binds every host group.
+	NetworkBinds func(hostGroup string) bool
 	// DeployWindow is the stored initial deployment window; the zero value
 	// is none.
 	DeployWindow fleet.DeployWindowState
@@ -142,9 +148,133 @@ func Reconcile(w *World) *Outcome {
 	return p.outcome(p.grant())
 }
 
+// hostGroup is one host group with what the pass derives about it. The
+// default host group is named "".
+type hostGroup struct {
+	name string
+	// set are the effective settings: World.Settings with the group's layer.
+	set fleet.Settings
+	// network: the group is bound to the network.
+	network bool
+	// hosts are the group's hosts, by name.
+	hosts []*hostView
+	// budget is the group's budget while grants are made; before is the
+	// budget as the pass found it (budgetBefore).
+	budget, before *budgetState
+	// windowOpen: the grant window is open; windowNext is its next opening,
+	// nil when it has none.
+	windowOpen bool
+	windowNext *time.Time
+	// busy is the first busy reason a group-scope check of one of the
+	// group's hosts gives the others; empty when none does.
+	busy string
+	// peers is minPeers, once it was asked for.
+	peers int
+	// refs are the hosts that a host of the group under a readiness check is
+	// compared with, as the pass found them (references); medians their
+	// median peer count per client, -1 where too few of them probe it
+	// (fleetMedian).
+	refs    []*hostView
+	medians map[string]int
+}
+
+// busyCheckReason says what keeps a busy check busy: its name and its
+// reason, or that it could not run. The error text stays in the host's
+// status: plan strings reach every login.
+func busyCheckReason(b *protocol.BusyState) string {
+	switch {
+	case b.Error != "":
+		return b.Name + ": check failed"
+	case b.Reason != "":
+		return b.Name + ": " + b.Reason
+	default:
+		return b.Name
+	}
+}
+
+// hostBusy is the reason of the host's first busy check that is busy,
+// whatever its scope; empty when none is.
+func hostBusy(h *fleet.Host) string {
+	if h.Status == nil {
+		return ""
+	}
+
+	for i := range h.Status.Busy {
+		if b := &h.Status.Busy[i]; b.Busy {
+			return busyCheckReason(b)
+		}
+	}
+
+	return ""
+}
+
+// groupScopeBusy is what the host's group-scope checks say to the other
+// hosts of its group: the first one that is busy, or, when the host is
+// stale and has one, that its busy state is unknown; empty when neither.
+func groupScopeBusy(hv *hostView) string {
+	if hv.h.Status == nil {
+		return ""
+	}
+
+	for i := range hv.h.Status.Busy {
+		b := &hv.h.Status.Busy[i]
+
+		switch {
+		case b.Scope != protocol.BusyScopeGroup:
+		case hv.stale:
+			return "state unknown (" + hv.h.Name + " is stale)"
+		case b.Busy:
+			return busyCheckReason(b) + " (on " + hv.h.Name + ")"
+		}
+	}
+
+	return ""
+}
+
+// settleBusy gives every host its busy reason: its own busy check, else the
+// busy group-scope check of another host of the group, else, when another
+// host that has a group-scope check is stale, that its busy state is unknown.
+func (hg *hostGroup) settleBusy() {
+	type groupBusy struct {
+		host, reason string
+	}
+
+	var reasons []groupBusy
+
+	for _, hv := range hg.hosts {
+		hv.busy = hostBusy(hv.h)
+
+		if reason := groupScopeBusy(hv); reason != "" {
+			reasons = append(reasons, groupBusy{hv.h.Name, reason})
+		}
+	}
+
+	if len(reasons) == 0 {
+		return
+	}
+
+	hg.busy = reasons[0].reason
+
+	for _, hv := range hg.hosts {
+		if hv.busy != "" {
+			continue
+		}
+
+		for _, gb := range reasons {
+			if gb.host != hv.h.Name {
+				hv.busy = gb.reason
+
+				break
+			}
+		}
+	}
+}
+
 // hostView is one host with what the pass derives about it.
 type hostView struct {
 	h *fleet.Host
+	// g is the host's host group.
+	g *hostGroup
 	// weight is the host's validators that are active on chain: those of its
 	// counted range with an attestation duty in the newest stored liveness
 	// epoch, the whole range while there is no row. Validators without a
@@ -179,6 +309,9 @@ type hostView struct {
 	// as the pass begins (pass.readiness); empty when it is ready.
 	root    protocol.ContainerKind
 	unready string
+	// busy says what keeps the host busy (hostGroup.settleBusy); empty when
+	// nothing does.
+	busy string
 }
 
 // heldReason says what holds the host: its holds, else the hold it was
@@ -250,6 +383,10 @@ type pass struct {
 
 	hosts map[string]*hostView
 	names []string
+	// hostGroups are the host groups of the hosts, hostGroupNames their
+	// names, sorted.
+	hostGroups     map[string]*hostGroup
+	hostGroupNames []string
 
 	// rollouts are working copies of the open rollouts, oldest first, plus
 	// the ones created in this pass.
@@ -268,8 +405,6 @@ type pass struct {
 	// rollout by host: a pass looks both up per host, and a fleet has many.
 	byHost  map[string][]*fleet.Directive
 	members map[*fleet.Rollout]*memberIndex
-	// peers is minPeers, once it was asked for.
-	peers int
 
 	audit []fleet.AuditEntry
 
@@ -283,17 +418,9 @@ type pass struct {
 	needs map[string]map[string][]protocol.Need
 	// marked names the hosts whose broken marks this pass changed.
 	marked map[string]bool
-	// before is the budget before this pass grants anything; see
-	// budgetBefore.
-	before *budgetState
 	// first maps a rollout to the lease whose release in this pass was its
 	// first success (pauseAfterCanary).
 	first map[string]*fleet.Lease
-	// refs are the hosts that a host under a readiness check is compared with,
-	// as the pass found them (references); medians their median peer count
-	// per client, -1 where too few of them probe it (fleetMedian).
-	refs    []*hostView
-	medians map[string]int
 	// moves are the tag moves by host, lookups the lookups the pass asked
 	// for, refresh the tags to look up now.
 	moves   map[string][]TagMove
@@ -301,14 +428,14 @@ type pass struct {
 	refresh []string
 }
 
-// budgetBefore is the budget as the leases and the liveness stand before
-// this pass grants anything. The canary is chosen against it.
-func (p *pass) budgetBefore() *budgetState {
-	if p.before == nil {
-		p.before = p.budget()
+// budgetBefore is the host group's budget as the leases and the liveness
+// stand before this pass grants anything. The canary is chosen against it.
+func (p *pass) budgetBefore(hg *hostGroup) *budgetState {
+	if hg.before == nil {
+		hg.before = p.budget(hg)
 	}
 
-	return p.before
+	return hg.before
 }
 
 func newPass(w *World) *pass {
@@ -318,6 +445,7 @@ func newPass(w *World) *pass {
 		set:            &w.Settings,
 		hosts:          make(map[string]*hostView, len(w.Hosts)),
 		names:          make([]string, 0, len(w.Hosts)),
+		hostGroups:     make(map[string]*hostGroup, 1),
 		rollouts:       make([]*fleet.Rollout, 0, len(w.Rollouts)+2),
 		rolloutByID:    make(map[string]*fleet.Rollout, len(w.Rollouts)+2),
 		origRollouts:   make(map[string]*fleet.Rollout, len(w.Rollouts)),
@@ -327,7 +455,6 @@ func newPass(w *World) *pass {
 		origDirectives: make(map[string]*fleet.Directive, len(w.Directives)),
 		byHost:         make(map[string][]*fleet.Directive, len(w.Directives)),
 		members:        make(map[*fleet.Rollout]*memberIndex, len(w.Rollouts)+2),
-		medians:        make(map[string]int, 2),
 		rows:           make(map[string]map[uint64]fleet.Liveness, len(w.Hosts)),
 		needs:          make(map[string]map[string][]protocol.Need, len(w.Rollouts)+2),
 		marked:         make(map[string]bool, 2),
@@ -361,6 +488,18 @@ func newPass(w *World) *pass {
 	}
 
 	slices.Sort(p.names)
+
+	for _, name := range p.names {
+		hv := p.hosts[name]
+		hv.g = p.hostGroup(hv.h.Group)
+		hv.g.hosts = append(hv.g.hosts, hv)
+	}
+
+	slices.Sort(p.hostGroupNames)
+
+	for _, hg := range p.hostGroups {
+		hg.settleBusy()
+	}
 
 	for _, hv := range p.hosts {
 		hv.root, hv.unready = p.readiness(hv)
@@ -404,6 +543,51 @@ func newPass(w *World) *pass {
 	p.initTagMoves()
 
 	return p
+}
+
+// hostGroup returns the host group of the name, created on first use.
+func (p *pass) hostGroup(name string) *hostGroup {
+	if hg := p.hostGroups[name]; hg != nil {
+		return hg
+	}
+
+	hg := &hostGroup{name: name, set: p.groupSettings(name), network: true}
+
+	hg.windowOpen = hg.set.GrantWindow.Open(p.now)
+	if next, ok := hg.set.GrantWindow.Next(p.now); ok && !hg.windowOpen {
+		hg.windowNext = &next
+	}
+
+	if p.w.NetworkBinds != nil {
+		hg.network = p.w.NetworkBinds(name)
+	}
+
+	p.hostGroups[name] = hg
+	p.hostGroupNames = append(p.hostGroupNames, name)
+
+	return hg
+}
+
+// groupSettings are the effective settings of the host group of the name.
+func (p *pass) groupSettings(name string) fleet.Settings {
+	if name == "" {
+		return p.w.Settings
+	}
+
+	layer := p.w.HostGroupSettings[name]
+
+	return p.w.Settings.For(&layer)
+}
+
+// rolloutSettings are the effective settings of the rollout's host group.
+func (p *pass) rolloutSettings(r *fleet.Rollout) *fleet.Settings {
+	if hg := p.hostGroups[r.HostGroup]; hg != nil {
+		return &hg.set
+	}
+
+	set := p.groupSettings(r.HostGroup)
+
+	return &set
 }
 
 // addDirective takes a directive into the pass.
@@ -625,6 +809,23 @@ func cloneOperation(op *protocol.Operation) *protocol.Operation {
 		pull := *op.Pull
 		c.Pull = &pull
 	}
+
+	if op.Hooks != nil {
+		hooks := *op.Hooks
+		hooks.Drain = cloneActionResult(op.Hooks.Drain)
+		hooks.Restore = cloneActionResult(op.Hooks.Restore)
+		c.Hooks = &hooks
+	}
+
+	return &c
+}
+
+func cloneActionResult(r *protocol.ActionResult) *protocol.ActionResult {
+	if r == nil {
+		return nil
+	}
+
+	c := *r
 
 	return &c
 }

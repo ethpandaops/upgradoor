@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -91,14 +93,15 @@ func (e *commandError) Unwrap() error {
 }
 
 // commandAllowed reports whether name with args is inside the closed set.
-// systemctl is limited to the single invocation "systemctl reboot",
-// journalctl to the reads of journalArgs.
+// systemctl is limited to "systemctl reboot" and "systemctl is-active
+// <unit>", journalctl to the reads of journalArgs.
 func commandAllowed(name string, args []string) bool {
 	switch name {
 	case cmdDpkgQuery, cmdDpkg, cmdAptGet:
 		return true
 	case cmdSystemctl:
-		return slices.Equal(args, []string{"reboot"})
+		return slices.Equal(args, []string{"reboot"}) ||
+			(len(args) == 2 && args[0] == "is-active" && ValidUnit(args[1]))
 	case cmdJournalctl:
 		return journalAllowed(args)
 	default:
@@ -269,42 +272,88 @@ func (t *teeWriter) Write(p []byte) (int, error) {
 // timeout passes (SIGTERM, then a kill after commandWaitDelay). The result
 // carries the exit code and the tail of the combined output.
 func RunAction(ctx context.Context, argv []string, timeout time.Duration) protocol.ActionResult {
-	res := protocol.ActionResult{ExitCode: -1}
+	out := &tailBuffer{limit: protocol.MaxActionOutput}
+	code, timedOut, err := runArgv(ctx, argv, timeout, out, out)
 
+	res := protocol.ActionResult{ExitCode: code, Output: out.String(), TimedOut: timedOut}
+	if err != nil {
+		res.Output = strings.TrimPrefix(res.Output+"\n"+err.Error(), "\n")
+	}
+
+	return res
+}
+
+// RunCheck runs argv as RunAction does and returns its exit code and the
+// first line of its standard output (of the first protocol.MaxCheckText
+// bytes); standard error is discarded. err is set when it did not start.
+func RunCheck(
+	ctx context.Context, argv []string, timeout time.Duration,
+) (exitCode int, firstLine string, timedOut bool, err error) {
+	head := &cappedBuffer{limit: protocol.MaxCheckText}
+	exitCode, timedOut, err = runArgv(ctx, argv, timeout, head, nil)
+	firstLine, _, _ = strings.Cut(head.buf.String(), "\n")
+
+	return exitCode, strings.TrimSpace(firstLine), timedOut, err
+}
+
+// runArgv runs argv for RunAction and RunCheck. exitCode is -1 when the
+// program did not exit by itself; err is set only when it did not start.
+func runArgv(
+	ctx context.Context, argv []string, timeout time.Duration, stdout, stderr io.Writer,
+) (exitCode int, timedOut bool, err error) {
 	if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
-		res.Output = errCommandNotAllowed.Error()
-
-		return res
+		return -1, false, errCommandNotAllowed
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	out := &tailBuffer{limit: protocol.MaxActionOutput}
-
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // agent.yaml's argv, never the controller's.
 	cmd.Env = commandEnv
-	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Cancel = func() error {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 
-	err := cmd.Run()
-	res.Output = out.String()
-	res.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+	err = cmd.Run()
+	timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 
 	var exitErr *exec.ExitError
 
 	switch {
 	case err == nil:
-		res.ExitCode = 0
+		return 0, timedOut, nil
 	case errors.As(err, &exitErr):
-		res.ExitCode = exitErr.ExitCode()
+		return exitErr.ExitCode(), timedOut, nil
 	default:
-		res.Output = strings.TrimPrefix(res.Output+"\n"+err.Error(), "\n")
+		return -1, timedOut, err
+	}
+}
+
+// UnitActive runs "systemctl is-active <unit>": active is its verdict,
+// state the state it printed. unit must pass ValidUnit.
+func UnitActive(ctx context.Context, unit string) (active bool, state string, err error) {
+	out, err := execRunner{}.Run(ctx, cmdSystemctl, "is-active", unit)
+	if err == nil {
+		return true, strings.TrimSpace(string(out)), nil
 	}
 
-	return res
+	var cmdErr *commandError
+	if errors.As(err, &cmdErr) && cmdErr.ExitCode > 0 {
+		state, _, _ = strings.Cut(strings.TrimSpace(cmdErr.Output), "\n")
+
+		return false, state, nil
+	}
+
+	return false, "", err
+}
+
+// unitRe is a systemd unit name without globs; it cannot start with "-".
+var unitRe = regexp.MustCompile(`^[A-Za-z0-9@_.:][A-Za-z0-9@_.:-]{0,254}$`)
+
+// ValidUnit reports whether s is a unit name UnitActive accepts.
+func ValidUnit(s string) bool {
+	return unitRe.MatchString(s)
 }

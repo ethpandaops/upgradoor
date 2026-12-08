@@ -41,12 +41,18 @@ func runAgent(ctx context.Context, log *logrus.Logger, configFile string) error 
 		return err
 	}
 
-	logins, err := registryauth.LoadLogins(log, cfg.Host.Docker.AuthFile)
-	if err != nil {
-		return err
+	var login host.Login
+
+	if !cfg.Host.Docker.Disabled() {
+		logins, lerr := registryauth.LoadLogins(log, cfg.Host.Docker.AuthFile)
+		if lerr != nil {
+			return lerr
+		}
+
+		login = logins.Lookup
 	}
 
-	machine, err := host.New(log, &cfg.Host, cfg.Policy.Packages.Blocked, logins.Lookup)
+	machine, err := host.New(log, &cfg.Host, cfg.Policy.Packages.Blocked, login)
 	if err != nil {
 		return fmt.Errorf("host: %w", err)
 	}

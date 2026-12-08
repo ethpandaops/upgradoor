@@ -137,7 +137,21 @@
      "available": 21474836480,
      "swapTotal": 8589934592,
      "swapUsed": 0
-    }
+    },
+    "disks": [
+     {
+      "mount": "/",
+      "total": 429496729600,
+      "used": 128849018880,
+      "available": 279172874240
+     },
+     {
+      "mount": "/srv/zzchain",
+      "total": 4398046511104,
+      "used": 3298534883328,
+      "available": 858993459200
+     }
+    ]
    },
    "hold": {
     "local": true,
@@ -335,7 +349,17 @@
         }
        }
       ],
-      "disrupted": false
+      "disrupted": false,
+      "hooks": {
+       "drain": {
+        "exitCode": 0,
+        "output": "zz stopped zzrunner.service"
+       },
+       "restore": {
+        "exitCode": 1,
+        "output": "zz stopped zzrunner.service"
+       }
+      }
      },
      "readiness": "zz EL peers 4, the fleet's median is 31 (needs 16)",
      "peerChecks": [
@@ -470,7 +494,18 @@
      "uptimeSeconds": 86400,
      "usage": {
       "cpu": 43,
-      "memory": 69
+      "memory": 69,
+      "disk": 80,
+      "disks": [
+       {
+        "mount": "/",
+        "used": 32
+       },
+       {
+        "mount": "/srv/zzchain",
+        "used": 80
+       }
+      ]
      },
      "hold": {
       "local": true,
@@ -590,7 +625,18 @@
      "uptimeSeconds": 86400,
      "usage": {
       "cpu": 43,
-      "memory": 69
+      "memory": 69,
+      "disk": 80,
+      "disks": [
+       {
+        "mount": "/",
+        "used": 32
+       },
+       {
+        "mount": "/srv/zzchain",
+        "used": 80
+       }
+      ]
      },
      "hold": {
       "local": true,
@@ -631,6 +677,105 @@
        "name": "zz-flush-caches",
        "impact": "node"
       }
+     ]
+    },
+    {
+     "name": "snapshotter-1",
+     "group": "snapshotter",
+     "roles": [
+      "snapshotter"
+     ],
+     "validators": 0,
+     "lastSeen": "2026-11-14T12:00:00Z",
+     "stale": false,
+     "agentVersion": "agent-zz-0.4.2",
+     "agentProtocol": 1,
+     "containers": [
+      {
+       "name": "snapshotter",
+       "image": "ethpandaops/snapshotter:latest",
+       "state": "running",
+       "managed": true,
+       "kind": "snapshotter"
+      }
+     ],
+     "os": {
+      "id": "zzdebian",
+      "versionId": "13.zz7",
+      "prettyName": "Debian GNU/Linux 13 (zztrixie)",
+      "arch": "zzarm64",
+      "runningKernel": "6.12.41+deb13-zzfix",
+      "newestKernel": "6.12.48+deb13-zzfix",
+      "rebootRequired": true,
+      "rebootPackages": [
+       "libzzfixture-crypto3"
+      ]
+     },
+     "pending": {
+      "upgradable": 9,
+      "security": 4,
+      "blocked": 1
+     },
+     "uptimeSeconds": 86400,
+     "usage": {
+      "cpu": 43,
+      "memory": 69,
+      "disk": 80,
+      "disks": [
+       {
+        "mount": "/",
+        "used": 32
+       },
+       {
+        "mount": "/srv/zzchain",
+        "used": 80
+       }
+      ]
+     },
+     "hold": {
+      "local": true,
+      "localReason": "zz debugging a consensus bug, ask sam",
+      "holds": [
+       {
+        "holder": "host",
+        "by": "pk",
+        "reason": "zz debugging a consensus bug, ask sam",
+        "at": "2026-11-14T12:00:00Z"
+       },
+       {
+        "holder": "staff",
+        "by": "alice@example.com",
+        "reason": "zz debugging a consensus bug, ask sam",
+        "at": "2026-11-14T12:00:00Z"
+       }
+      ]
+     },
+     "holders": [
+      "host",
+      "staff"
+     ],
+     "verbs": [
+      "roll",
+      "packages"
+     ],
+     "needs": [],
+     "plan": {
+      "slot": "idle",
+      "weight": 0,
+      "live": 0,
+      "liveKnown": false,
+      "notReady": "check api",
+      "busy": "lock: check failed"
+     },
+     "actions": [
+      {
+       "name": "zz-flush-caches",
+       "impact": "node"
+      }
+     ],
+     "checksTotal": 2,
+     "checksFailing": [
+      "api"
      ]
     }
    ]
@@ -710,6 +855,48 @@
      "live": 100,
      "liveKnown": true,
      "reason": "network gate: beacon unavailable: Get \"http://zz-beacon.cluster.local:5052/eth/v1/node/syncing\": dial tcp 10.77.0.3:5052"
+    },
+    "snapshotter-1": {
+     "slot": "idle",
+     "weight": 0,
+     "live": 0,
+     "liveKnown": false,
+     "notReady": "check api",
+     "busy": "lock: check failed"
+    }
+   },
+   "hostGroups": {
+    "": {
+     "hosts": 3,
+     "budget": {
+      "totalWeight": 200,
+      "allowedWeight": 20,
+      "unavailableWeight": 10,
+      "leasedHosts": 0,
+      "maxLeasedHosts": 0,
+      "independentHosts": 0,
+      "maxIndependent": 0
+     },
+     "paused": false,
+     "network": true,
+     "windowOpen": true
+    },
+    "snapshotter": {
+     "hosts": 1,
+     "budget": {
+      "totalWeight": 0,
+      "allowedWeight": 0,
+      "unavailableWeight": 0,
+      "leasedHosts": 0,
+      "maxLeasedHosts": 0,
+      "independentHosts": 0,
+      "maxIndependent": 0
+     },
+     "paused": false,
+     "network": false,
+     "windowOpen": false,
+     "windowNext": "2026-11-14T17:00:00Z",
+     "busy": "snapshot: zz snapshot of /srv/zzchain runs (on snapshotter-1)"
     }
    }
   },
@@ -745,6 +932,10 @@
       "digest": "sha256:c2c2",
       "revision": "rev-lh-c2c2"
      },
+     "updatePending": false
+    },
+    {
+     "name": "snapshotter-1",
      "updatePending": false
     }
    ]
@@ -817,6 +1008,7 @@
      "force": false,
      "ignoreBudget": false,
      "ignoreGate": false,
+     "ignoreWindow": false,
      "createdBy": "",
      "createdAt": "0001-01-01T00:00:00Z",
      "updatedAt": "0001-01-01T00:00:00Z",
@@ -857,6 +1049,7 @@
      "force": false,
      "ignoreBudget": false,
      "ignoreGate": false,
+     "ignoreWindow": false,
      "createdBy": "",
      "createdAt": "0001-01-01T00:00:00Z",
      "updatedAt": "0001-01-01T00:00:00Z",
@@ -951,7 +1144,17 @@
         }
        }
       ],
-      "disrupted": false
+      "disrupted": false,
+      "hooks": {
+       "drain": {
+        "exitCode": 0,
+        "output": "zz stopped zzrunner.service"
+       },
+       "restore": {
+        "exitCode": 1,
+        "output": "zz stopped zzrunner.service"
+       }
+      }
      },
      "readiness": "zz EL peers 4, the fleet's median is 31 (needs 16)",
      "peerChecks": [
@@ -990,9 +1193,11 @@
     "pauseAfterCanaryImage": false,
     "pauseAfterCanaryPackages": false,
     "pauseAfterCanaryReboot": false,
+    "canary": true,
     "readyPeerShare": 0,
     "lookupInterval": "5m0s",
-    "paused": false
+    "paused": false,
+    "grantWindow": {}
    },
    "defaults": {
     "maxUnavailablePercent": 10,
@@ -1017,14 +1222,17 @@
     "pauseAfterCanaryImage": false,
     "pauseAfterCanaryPackages": false,
     "pauseAfterCanaryReboot": false,
+    "canary": true,
     "readyPeerShare": 0,
     "lookupInterval": "5m0s",
-    "paused": false
+    "paused": false,
+    "grantWindow": {}
    },
    "kinds": [
     "el",
     "cl",
-    "vc"
+    "vc",
+    "snapshotter"
    ]
   }
  },
@@ -1060,6 +1268,9 @@
       8,
       9
      ]
+    ],
+    [
+     "snapshotter-1"
     ]
    ]
   },
@@ -1139,7 +1350,7 @@
    ]
   },
   "t": 1794657600,
-  "v": "2de45e4d320c"
+  "v": "bd9a2e8a75f8"
  },
  "user": {
   "a": {
@@ -1153,7 +1364,7 @@
    "r": [
     [
      "qq-stealth-cl-team",
-     65,
+     72,
      [
       {}
      ],
@@ -1166,7 +1377,7 @@
       [
        16,
        13,
-       41,
+       43,
        0,
        2,
        1,
@@ -1183,11 +1394,11 @@
      0,
      0,
      0,
-     66
+     73
     ],
     [
      "qq-stealth-el-team",
-     67,
+     74,
      [
       {}
      ],
@@ -1205,13 +1416,13 @@
        2,
        0,
        [
-        68,
-        52
+        75,
+        60
        ],
        2,
        [
-        68,
-        52
+        75,
+        60
        ]
       ]
      ],
@@ -1224,7 +1435,7 @@
      0,
      0,
      0,
-     69
+     76
     ]
    ]
   },
@@ -1347,6 +1558,18 @@
            "zz flushed 3 caches on /dev/zzsda1"
           ]
          ]
+        ],
+        0,
+        0,
+        [
+         [
+          0,
+          "zz stopped zzrunner.service"
+         ],
+         [
+          1,
+          "zz stopped zzrunner.service"
+         ]
         ]
        ],
        "zz EL peers 4, the fleet's median is 31 (needs 16)",
@@ -1410,6 +1633,7 @@
      "r": [
       [
        "lighthouse-geth-1",
+       0,
        [
         "ethereum_node"
        ],
@@ -1564,6 +1788,20 @@
          68719476736,
          21474836480,
          8589934592
+        ],
+        [
+         [
+          "/",
+          429496729600,
+          128849018880,
+          279172874240
+         ],
+         [
+          "/srv/zzchain",
+          4398046511104,
+          3298534883328,
+          858993459200
+         ]
         ]
        ],
        [
@@ -1660,6 +1898,8 @@
          "node"
         ]
        ],
+       0,
+       0,
        [
         "held",
         100,
@@ -1679,10 +1919,147 @@
    },
    "nope": 0
   },
+  "g": {
+   "r": [
+    [
+     0,
+     3,
+     [
+      200,
+      20,
+      10
+     ],
+     0,
+     1,
+     1,
+     0,
+     0,
+     [],
+     [
+      51,
+      51,
+      52,
+      10,
+      1,
+      []
+     ]
+    ],
+    [
+     "benchmark",
+     0,
+     [],
+     0,
+     0,
+     0,
+     0,
+     0,
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      [
+       true
+      ]
+     ],
+     [
+      51,
+      51,
+      52,
+      10,
+      1,
+      []
+     ]
+    ],
+    [
+     "snapshotter",
+     1,
+     [],
+     0,
+     0,
+     0,
+     1794675600,
+     "snapshot: zz snapshot of /srv/zzchain runs (on snapshotter-1)",
+     [
+      0,
+      [
+       20
+      ],
+      0,
+      0,
+      0,
+      0,
+      [
+       "manual"
+      ],
+      0,
+      0,
+      [
+       {
+        "snapshot-now": "auto"
+       }
+      ],
+      0,
+      0,
+      0,
+      [
+       false
+      ],
+      0,
+      [
+       [
+        [
+         [
+          53,
+          54
+         ],
+         "02:00",
+         [
+          "3h0m0s"
+         ]
+        ]
+       ]
+      ]
+     ],
+     [
+      52,
+      51,
+      52,
+      20,
+      0,
+      [
+       [
+        [
+         [
+          53,
+          54
+         ],
+         "02:00",
+         [
+          "3h0m0s"
+         ]
+        ]
+       ]
+      ]
+     ]
+    ]
+   ]
+  },
   "h": {
    "r": [
     [
      "bootnode-1",
+     0,
      [
       2
      ],
@@ -1707,10 +2084,13 @@
      ],
      [],
      0,
+     0,
+     0,
      1
     ],
     [
      "lighthouse-geth-1",
+     0,
      [
       4
      ],
@@ -1784,65 +2164,81 @@
       ],
       [
        69
+      ],
+      [
+       80
+      ],
+      [
+       [
+        30,
+        32
+       ],
+       [
+        31,
+        80
+       ]
       ]
      ],
      [
       1,
-      30,
+      32,
       [
        [
         "host",
-        31,
-        30,
+        33,
+        32,
         1794657600
        ],
        [
         "staff",
+        34,
         32,
-        30,
         1794657600
        ]
       ]
      ],
      [
-      33,
-      34
-     ],
-     0,
-     [
       35,
       36
      ],
+     0,
+     [
+      37,
+      38
+     ],
      [
       [
-       36
-      ],
-      [
-       37
-      ],
-      [
        38
+      ],
+      [
+       39
+      ],
+      [
+       40
       ]
      ],
      [
-      39,
+      41,
       100,
       90,
       1,
       "lease-zz",
-      30
+      32
      ],
      [
       [
        "zz-flush-caches",
        0,
-       40
+       42
       ]
      ],
+     0,
+     0,
      1794571200
     ],
     [
      "lighthouse-geth-2",
+     0,
      [
       4
      ],
@@ -1867,8 +2263,8 @@
       [
        12,
        13,
-       41,
-       42,
+       43,
+       44,
        10,
        1,
        16,
@@ -1916,50 +2312,178 @@
       ],
       [
        69
+      ],
+      [
+       80
+      ],
+      [
+       [
+        30,
+        32
+       ],
+       [
+        31,
+        80
+       ]
       ]
      ],
      [
       1,
-      30,
+      32,
       [
        [
         "host",
-        31,
-        30,
+        33,
+        32,
         1794657600
        ],
        [
         "staff",
+        34,
         32,
-        30,
         1794657600
        ]
       ]
      ],
      [
-      33,
-      34
-     ],
-     0,
-     [
       35,
       36
      ],
+     0,
+     [
+      37,
+      38
+     ],
      [],
      [
-      43,
+      45,
       100,
       100,
       1,
       0,
-      44
+      46
      ],
      [
       [
        "zz-flush-caches",
        0,
-       40
+       42
       ]
+     ],
+     0,
+     0,
+     1794571200
+    ],
+    [
+     "snapshotter-1",
+     47,
+     [
+      47
+     ],
+     0,
+     0,
+     0,
+     5,
+     1,
+     0,
+     [
+      [
+       47,
+       48,
+       0,
+       0,
+       10,
+       1,
+       47
+      ]
+     ],
+     [
+      "zzdebian",
+      24,
+      25,
+      26,
+      27,
+      28,
+      1,
+      [
+       29
+      ]
+     ],
+     [
+      9,
+      4,
+      1
+     ],
+     0,
+     [
+      [
+       43
+      ],
+      [
+       69
+      ],
+      [
+       80
+      ],
+      [
+       [
+        30,
+        32
+       ],
+       [
+        31,
+        80
+       ]
+      ]
+     ],
+     [
+      1,
+      32,
+      [
+       [
+        "host",
+        33,
+        32,
+        1794657600
+       ],
+       [
+        "staff",
+        34,
+        32,
+        1794657600
+       ]
+      ]
+     ],
+     [
+      35,
+      36
+     ],
+     0,
+     [
+      37,
+      38
+     ],
+     [],
+     [
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      "check api",
+      "lock: check failed"
+     ],
+     [
+      [
+       "zz-flush-caches",
+       0,
+       42
+      ]
+     ],
+     2,
+     [
+      49
      ],
      1794571200
     ]
@@ -1975,8 +2499,8 @@
     ],
     [
      "cl sigp/lighthouse:unstable",
-     41,
-     42
+     43,
+     44
     ]
    ]
   },
@@ -1984,12 +2508,12 @@
    "r": [
     [
      "lease-zz",
-     46,
      55,
+     62,
      [
       [
        "packages/03cc7f406059e2fc",
-       36,
+       38,
        0,
        0,
        0,
@@ -2000,15 +2524,15 @@
         [
          [
           "zzdocker-ce",
-          56,
-          57
+          63,
+          64
          ]
         ]
        ]
       ],
       [
        "reboot",
-       37,
+       39,
        0,
        0,
        0,
@@ -2018,7 +2542,7 @@
        0,
        [
         [
-         58
+         65
         ]
        ]
       ]
@@ -2043,7 +2567,7 @@
         0,
         0,
         0,
-        59
+        66
        ]
       ],
       2,
@@ -2053,7 +2577,7 @@
        [
         "geth",
         11,
-        60,
+        67,
         7
        ]
       ],
@@ -2063,37 +2587,49 @@
      ],
      0,
      0,
-     61,
+     68,
      0,
      [
       "lease-zz",
-      55,
+      62,
       1794657600,
       0,
       0,
       [
        [
         "action/1",
-        55,
+        62,
         0,
         [
          1,
          "zz flushed 3 caches on /dev/zzsda1"
         ]
        ]
+      ],
+      0,
+      0,
+      [
+       [
+        0,
+        "zz stopped zzrunner.service"
+       ],
+       [
+        1,
+        "zz stopped zzrunner.service"
+       ]
       ]
      ],
-     62,
+     69,
      0,
      [
       [
-       63,
+       70,
        4,
        31,
        16
       ]
      ],
-     64
+     71
     ]
    ],
    "o": [
@@ -2109,15 +2645,15 @@
      "rollout-zz/lighthouse-geth-1",
      "rollout-zz",
      0,
-     46,
-     50
+     55,
+     58
     ],
     [
      "rollout-geth/lighthouse-geth-1",
      "rollout-geth",
      0,
-     46,
-     50
+     55,
+     58
     ]
    ]
   },
@@ -2178,14 +2714,14 @@
   "q": {
    "r": [
     [
-     46,
+     55,
      1,
-     30
+     32
     ],
     [
-     45,
+     50,
      2,
-     44
+     46
     ]
    ]
   },
@@ -2193,8 +2729,9 @@
    "r": [
     [
      "rollout-zz",
-     37,
+     39,
      "reboot",
+     0,
      "reboot",
      0,
      0,
@@ -2202,10 +2739,10 @@
      0,
      0,
      0,
-     47,
+     56,
      0,
      1,
-     48,
+     57,
      0,
      0,
      0,
@@ -2216,12 +2753,14 @@
      0,
      0,
      0,
-     49
+     0,
+     52
     ],
     [
      "rollout-geth",
-     51,
+     59,
      "unit:el#qq-stealth-el-team@k1",
+     0,
      "geth",
      11,
      "qq-stealth-el-team",
@@ -2236,7 +2775,7 @@
        1,
        [
         [
-         52
+         60
         ]
        ]
       ]
@@ -2244,7 +2783,7 @@
      0,
      0,
      0,
-     47,
+     56,
      0,
      0,
      0,
@@ -2258,8 +2797,9 @@
      0,
      0,
      0,
-     53,
-     54
+     0,
+     51,
+     61
     ]
    ],
    "o": [
@@ -2301,6 +2841,8 @@
    "6.12.41+deb13-zzfix",
    "6.12.48+deb13-zzfix",
    "libzzfixture-crypto3",
+   "/",
+   "/srv/zzchain",
    "zz debugging a consensus bug, ask sam",
    "pk",
    "alice@example.com",
@@ -2316,15 +2858,20 @@
    "rev-lh-c2c2",
    "queued",
    "network gate: beacon unavailable: Get \"http://zz-beacon.cluster.local:5052/eth/v1/node/syncing\": dial tcp 10.77.0.3:5052",
+   "snapshotter",
+   "ethpandaops/snapshotter:latest",
+   "api",
    "lighthouse-geth-2",
+   "auto",
+   "manual",
+   "mon",
+   "thu",
    "lighthouse-geth-1",
    "active",
    "zz paused after the canary; resume to continue",
-   "manual",
    "pending",
    "group",
    "--zz-secret-flag=7",
-   "auto",
    "deploy",
    "failed",
    "5:28.0.0-zz1",
@@ -2351,7 +2898,7 @@
      3,
      [
       [
-       45,
+       50,
        2,
        1
       ]
@@ -2360,7 +2907,7 @@
    ]
   },
   "t": 1794657600,
-  "v": "2de45e4d320c"
+  "v": "bd9a2e8a75f8"
  },
  "patch": {
   "c": {
@@ -2368,12 +2915,12 @@
     [
      "qq-stealth-cl-team",
      14,
-     73
+     80
     ],
     [
      "qq-stealth-el-team",
      14,
-     74
+     81
     ]
    ]
   },
@@ -2381,28 +2928,28 @@
    "u": [
     [
      "lighthouse-geth-2",
-     13,
+     14,
      [
       0,
       0,
       [
        [
         "staff",
-        70,
-        71,
+        77,
+        78,
         1794657600
        ],
        [
         "geth",
-        72,
+        79,
         0,
         1794657600
        ]
       ]
      ],
-     14,
+     15,
      [
-      34,
+      36,
       6
      ]
     ]
@@ -2547,7 +3094,18 @@
     "uptimeSeconds": 86400,
     "usage": {
      "cpu": 43,
-     "memory": 69
+     "memory": 69,
+     "disk": 80,
+     "disks": [
+      {
+       "mount": "/",
+       "used": 32
+      },
+      {
+       "mount": "/srv/zzchain",
+       "used": 80
+      }
+     ]
     },
     "hold": {
      "local": true,
@@ -2667,7 +3225,18 @@
     "uptimeSeconds": 86400,
     "usage": {
      "cpu": 43,
-     "memory": 69
+     "memory": 69,
+     "disk": 80,
+     "disks": [
+      {
+       "mount": "/",
+       "used": 32
+      },
+      {
+       "mount": "/srv/zzchain",
+       "used": 80
+      }
+     ]
     },
     "hold": {
      "local": false,
@@ -2706,6 +3275,105 @@
       "name": "zz-flush-caches",
       "impact": "node"
      }
+    ]
+   },
+   {
+    "name": "snapshotter-1",
+    "group": "snapshotter",
+    "roles": [
+     "snapshotter"
+    ],
+    "validators": 0,
+    "lastSeen": "2026-11-14T12:00:00Z",
+    "stale": false,
+    "agentVersion": "agent-zz-0.4.2",
+    "agentProtocol": 1,
+    "containers": [
+     {
+      "name": "snapshotter",
+      "image": "ethpandaops/snapshotter:latest",
+      "state": "running",
+      "managed": true,
+      "kind": "snapshotter"
+     }
+    ],
+    "os": {
+     "id": "zzdebian",
+     "versionId": "13.zz7",
+     "prettyName": "Debian GNU/Linux 13 (zztrixie)",
+     "arch": "zzarm64",
+     "runningKernel": "6.12.41+deb13-zzfix",
+     "newestKernel": "6.12.48+deb13-zzfix",
+     "rebootRequired": true,
+     "rebootPackages": [
+      "libzzfixture-crypto3"
+     ]
+    },
+    "pending": {
+     "upgradable": 9,
+     "security": 4,
+     "blocked": 1
+    },
+    "uptimeSeconds": 86400,
+    "usage": {
+     "cpu": 43,
+     "memory": 69,
+     "disk": 80,
+     "disks": [
+      {
+       "mount": "/",
+       "used": 32
+      },
+      {
+       "mount": "/srv/zzchain",
+       "used": 80
+      }
+     ]
+    },
+    "hold": {
+     "local": true,
+     "localReason": "zz debugging a consensus bug, ask sam",
+     "holds": [
+      {
+       "holder": "host",
+       "by": "pk",
+       "reason": "zz debugging a consensus bug, ask sam",
+       "at": "2026-11-14T12:00:00Z"
+      },
+      {
+       "holder": "staff",
+       "by": "alice@example.com",
+       "reason": "zz debugging a consensus bug, ask sam",
+       "at": "2026-11-14T12:00:00Z"
+      }
+     ]
+    },
+    "holders": [
+     "host",
+     "staff"
+    ],
+    "verbs": [
+     "roll",
+     "packages"
+    ],
+    "needs": [],
+    "plan": {
+     "slot": "idle",
+     "weight": 0,
+     "live": 0,
+     "liveKnown": false,
+     "notReady": "check api",
+     "busy": "lock: check failed"
+    },
+    "actions": [
+     {
+      "name": "zz-flush-caches",
+      "impact": "node"
+     }
+    ],
+    "checksTotal": 2,
+    "checksFailing": [
+     "api"
     ]
    }
   ]
@@ -2774,6 +3442,11 @@
   },
   {
    "action": "action.ignore-budget",
+   "group": "rollouts",
+   "target": "rollout"
+  },
+  {
+   "action": "action.ignore-window",
    "group": "rollouts",
    "target": "rollout"
   },
@@ -2901,6 +3574,11 @@
    "target": "settings"
   },
   {
+   "action": "hostgroup.settings.update",
+   "group": "settings",
+   "target": "hostgroup"
+  },
+  {
    "action": "sources.validator-ranges.refresh",
    "group": "sources",
    "target": "sources"
@@ -2912,6 +3590,11 @@
   },
   {
    "action": "host.certificate-changed",
+   "group": "hosts",
+   "target": "host"
+  },
+  {
+   "action": "host.group-changed",
    "group": "hosts",
    "target": "host"
   },

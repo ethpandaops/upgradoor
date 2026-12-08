@@ -8,6 +8,7 @@ import {
   type Clients,
   type Gate,
   type HostDetail,
+  type HostGroupRow,
   type HostListing,
   type Hosts,
   type NetworkHealth,
@@ -272,6 +273,8 @@ export function privateTables(v: {
   latestAuditId: number;
   /** sshLogins: a host has reported SSH logins. */
   sshLogins?: boolean;
+  /** hostGroups are the rows of the host groups: those with hosts and those with settings. */
+  hostGroups: readonly HostGroupRow[];
 }): Tables {
   const all = [...list(v.rollouts.open), ...list(v.rollouts.recent)];
   const planned = v.plan.hosts ?? {};
@@ -282,6 +285,7 @@ export function privateTables(v: {
     c: { rows: list(v.clients.clients) },
     ...sharedTables(v.images, v.slots),
     pl: { one: { paused: v.plan.paused, budget: v.plan.budget, deployWindow: v.plan.deployWindow } },
+    g: { rows: v.hostGroups },
     q: { rows: list(v.plan.queue) },
     ro: {
       rows: all.map(r => ({ ...r, hosts: null })),

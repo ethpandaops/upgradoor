@@ -69,6 +69,7 @@ func newHarness(t *testing.T, mod func(*Options)) *harness {
 		Lookups:         h.lookups,
 		Beacon:          h.beacon,
 		DefaultSettings: fleet.DefaultSettings(),
+		Modules:         views.Modules{Network: true, Teams: true},
 		Notify:          func() { h.notified.Add(1) },
 		Now:             h.clock.Now,
 	}
@@ -424,6 +425,7 @@ func actionSamples(t *testing.T) []actionSample {
 		{action: "resume", body: `{"rollout":"r-lighthouse"}`, feature: authz.FeatureManage, twin: true},
 		{action: "ignore-gate", body: `{"rollout":"r-lighthouse"}`, feature: authz.FeatureManage, twin: true},
 		{action: "ignore-budget", body: `{"rollout":"r-lighthouse"}`, feature: authz.FeatureManage, twin: true},
+		{action: "ignore-window", body: `{"rollout":"r-lighthouse"}`, feature: authz.FeatureManage, twin: true},
 		{
 			action: "approve-lease", body: fmt.Sprintf(`{"rollout":"r-lighthouse","host":%q}`, controllertest.HostMixed),
 			feature: authz.FeatureManage, twin: true,

@@ -103,3 +103,40 @@ func TestRebootThatNeverHappensFails(t *testing.T) {
 	assert.Equal(t, "boot", e.host.BootID())
 	e.assertAllRunning()
 }
+
+// The restore hook runs once, after the host is back from the reboot.
+func TestRestoreHookRunsAfterTheReboot(t *testing.T) {
+	t.Parallel()
+
+	sc := agenttest.BaseScenario()
+	sc.RebootRequired = true
+
+	e := newEnv(t, sc)
+	e.host.SetInertReboot(true)
+	e.hooks(ok(), ok())
+
+	r := e.start(t.Context())
+	e.grant("lease-reboot", agenttest.RebootNeed())
+
+	e.awaitPhase("lease-reboot", protocol.PhaseRebooting)
+	require.NoError(t, r.Stop())
+
+	assert.Equal(t, []string{
+		"action " + drainHook, "stop validator", "stop teku", "stop geth", "reboot",
+	}, e.disruptive(), "no restore before the reboot")
+
+	callsBefore := len(e.host.Calls())
+
+	e.host.SetInertReboot(false)
+	require.NoError(t, e.host.Reboot(context.Background()))
+	e.start(t.Context())
+
+	done := e.awaitFinished("lease-reboot")
+	require.Equal(t, protocol.PhaseDone, done.Phase, done.Error)
+	assert.Equal(t, protocol.StepDone, stepOf(t, done, protocol.RebootNeedID).Status)
+	assert.Equal(t, []string{"reboot", "start geth", "start teku", "start validator", "action " + restoreHook},
+		e.host.Calls()[callsBefore:])
+	require.NotNil(t, done.Hooks)
+	assert.Equal(t, ok(), done.Hooks.Drain)
+	assert.Equal(t, ok(), done.Hooks.Restore)
+}

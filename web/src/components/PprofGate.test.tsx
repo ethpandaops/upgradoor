@@ -23,6 +23,7 @@ function renderGate(h: Harness, fx: GateEffects) {
     version: 'test',
     authProviderUrl: h.auth.getState().enabled ? MOCK_AUTH_URL : '',
     authService: MOCK_AUTH_SERVICE,
+    modules: { network: true, teams: true },
   };
   return render(<PprofGate auth={h.auth} config={config} effects={fx} />);
 }

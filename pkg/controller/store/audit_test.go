@@ -292,6 +292,32 @@ func TestListAuditFilters(t *testing.T) {
 	})
 }
 
+// A change of a host group's settings is of the settings group and of the
+// kind hostgroup, not of the kind settings.
+func TestListAuditHostGroupSettings(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	s := newFileStore(t)
+	auditFixture(t, s)
+	require.NoError(t, s.AppendAudit(ctx, fleet.AuditEntry{
+		Time: at(60 * 13), Actor: "bob@example.org", Action: "hostgroup.settings.update", Target: "hostgroup:ci",
+	}))
+
+	for _, tt := range []struct {
+		filter AuditFilter
+		want   []int64
+	}{
+		{AuditFilter{Group: fleet.AuditGroupSettings}, []int64{13, 7, 6}},
+		{AuditFilter{TargetKind: fleet.AuditTargetSetting}, []int64{7, 6}},
+		{AuditFilter{TargetKind: fleet.AuditTargetHostGroup}, []int64{13}},
+	} {
+		got, err := s.ListAudit(ctx, tt.filter)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, auditIDs(got), "%+v", tt.filter)
+	}
+}
+
 // A filter is served from the index that selects fewest entries: the log is
 // mostly the scheduler's, and pages are read newest first.
 func TestAuditQueriesUseTheirIndex(t *testing.T) {
@@ -313,7 +339,10 @@ func TestAuditQueriesUseTheirIndex(t *testing.T) {
 		{"ssh", AuditFilter{ActorKind: fleet.AuditSSH}, "audit_ssh", true},
 		{"one key", AuditFilter{Actor: "ssh:github:pk910"}, "audit_ssh", false},
 		{"target", AuditFilter{Target: "node-1", ActorKind: fleet.AuditPeople}, "audit_target", false},
-		{"settings", AuditFilter{Group: fleet.AuditGroupSettings}, "audit_target", false},
+		// Two ranges of the index, the settings and the host groups' ones:
+		// few entries, sorted.
+		{"settings", AuditFilter{Group: fleet.AuditGroupSettings}, "audit_target", true},
+		{"settings kind", AuditFilter{TargetKind: fleet.AuditTargetSetting}, "audit_target", false},
 		{"holds", AuditFilter{Group: fleet.AuditGroupHolds}, "audit_action", true},
 		{"leases", AuditFilter{Group: fleet.AuditGroupLeases}, "", false},
 		{"scheduler", AuditFilter{ActorKind: fleet.AuditScheduler}, "", false},

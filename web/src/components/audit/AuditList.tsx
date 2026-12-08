@@ -20,7 +20,10 @@ import {
   type ValueKind,
 } from './auditRenderers';
 
-const RENDERERS = auditRenderers(new Map(FIELDS.map(f => [f.key as string, f.label])));
+const RENDERERS = auditRenderers(
+  new Map(FIELDS.map(f => [f.key as string, f.label])),
+  new Map(FIELDS.map(f => [f.key as string, f.layer?.label ?? f.label]))
+);
 
 export function rendererOf(action: string): AuditRenderer {
   return RENDERERS[action] ?? FALLBACK;
@@ -69,6 +72,7 @@ function placeOf(e: AuditEntry): { href: string; label: string; onClick?: () => 
         },
       };
     case 'settings':
+    case 'hostgroup':
       return { href: '#settings', label: 'Open the settings' };
     case 'sources':
       return { href: '#sources', label: 'Open the data sources' };

@@ -32,6 +32,8 @@ const (
 	keyIgnoreGate = "ignoreGate"
 	// keyIgnoreBudget is Rollout.IgnoreBudget.
 	keyIgnoreBudget = "ignoreBudget"
+	// keyIgnoreWindow is Rollout.IgnoreWindow.
+	keyIgnoreWindow = "ignoreWindow"
 	// keyHolder names whose hold an entry of hold or unhold is about.
 	keyHolder    = "holder"
 	keyDirective = "directive"
@@ -52,6 +54,7 @@ type manualRequest struct {
 	force        bool
 	ignoreBudget bool
 	ignoreGate   bool
+	ignoreWindow bool
 	reason       string
 }
 
@@ -60,7 +63,7 @@ func (s *service) Roll(ctx context.Context, actor string, req RollRequest) (*Act
 	return s.manual(ctx, actor, &manualRequest{
 		verb: protocol.VerbRoll, hosts: req.Hosts, all: req.All, containers: req.Containers,
 		staggered: req.Staggered, force: req.Force, ignoreBudget: req.IgnoreBudget, ignoreGate: req.IgnoreGate,
-		reason: req.Reason,
+		ignoreWindow: req.IgnoreWindow, reason: req.Reason,
 	})
 }
 
@@ -69,7 +72,7 @@ func (s *service) Reboot(ctx context.Context, actor string, req RebootRequest) (
 	return s.manual(ctx, actor, &manualRequest{
 		verb: protocol.VerbReboot, hosts: req.Hosts, all: req.All,
 		staggered: req.Staggered, force: req.Force, ignoreBudget: req.IgnoreBudget, ignoreGate: req.IgnoreGate,
-		reason: req.Reason,
+		ignoreWindow: req.IgnoreWindow, reason: req.Reason,
 	})
 }
 
@@ -80,6 +83,11 @@ func (s *service) manual(ctx context.Context, actor string, req *manualRequest) 
 	defer s.mu.Unlock()
 
 	hosts, err := s.selectHosts(ctx, req.hosts, req.all)
+	if err != nil {
+		return nil, err
+	}
+
+	hostGroup, err := oneHostGroup(hosts)
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +107,8 @@ func (s *service) manual(ctx context.Context, actor string, req *manualRequest) 
 		Force:        !req.staggered || req.force,
 		IgnoreBudget: req.ignoreBudget,
 		IgnoreGate:   req.ignoreGate,
+		IgnoreWindow: req.ignoreWindow,
+		HostGroup:    hostGroup,
 		CreatedBy:    actorName(actor),
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -164,7 +174,7 @@ func (s *service) manual(ctx context.Context, actor string, req *manualRequest) 
 	changes.Audit = []fleet.AuditEntry{s.entry(actor, "action."+string(req.verb), r.ID, map[string]any{
 		keyHosts: res.Hosts, "rejected": res.Rejected, "containers": req.containers,
 		"staggered": req.staggered, keyForce: r.Force, keyIgnoreBudget: r.IgnoreBudget,
-		keyIgnoreGate: r.IgnoreGate, keyReason: req.reason,
+		keyIgnoreGate: r.IgnoreGate, keyIgnoreWindow: r.IgnoreWindow, keyReason: req.reason,
 	})}
 
 	if err := s.commit(ctx, changes); err != nil {
@@ -209,10 +219,13 @@ func manualUnit(hosts []*fleet.Host, directives []*fleet.Directive) (kind protoc
 
 // manualTargets returns what a manual action applies to on one host: the
 // containers of a roll, or one empty entry for a reboot. A non-empty reason
-// rejects the host.
+// rejects the host. A host that its own busy checks keep busy is rejected
+// unless the request forces.
 func manualTargets(
 	h *fleet.Host, req *manualRequest, now, since time.Time, settings *fleet.Settings,
 ) (targets []string, reason string) {
+	busy := hostBusy(h)
+
 	switch {
 	case h.Status == nil:
 		return nil, "no sync yet"
@@ -224,6 +237,8 @@ func manualTargets(
 		return nil, h.Incompatible()
 	case hostStale(h, now, since, settings.HostStaleAfter.Std()):
 		return nil, reasonAgentSilent
+	case busy != "" && !req.force:
+		return nil, reasonBusyPrefix + busy
 	case !slices.Contains(h.Status.Verbs, req.verb):
 		return nil, fmt.Sprintf("verb %s not allowed by the agent", req.verb)
 	case req.verb != protocol.VerbRoll:
@@ -246,6 +261,33 @@ func manualTargets(
 	}
 
 	return targets, ""
+}
+
+// oneHostGroup is the host group of the hosts; hosts of several groups are
+// refused.
+func oneHostGroup(hosts []*fleet.Host) (string, error) {
+	groups := make([]string, 0, 1)
+
+	for _, h := range hosts {
+		if !slices.Contains(groups, h.Group) {
+			groups = append(groups, h.Group)
+		}
+	}
+
+	switch len(groups) {
+	case 0:
+		return "", nil
+	case 1:
+		return groups[0], nil
+	}
+
+	for i := range groups {
+		groups[i] = cmpOr(groups[i], "default")
+	}
+
+	slices.Sort(groups)
+
+	return "", fmt.Errorf("%w: hosts of several groups selected: %s", ErrInvalidAction, strings.Join(groups, ", "))
 }
 
 // selectHosts resolves a host selection. Names must exist.
@@ -625,9 +667,10 @@ func (s *service) Pause(ctx context.Context, actor string, req ScopeRequest) (*A
 }
 
 // Resume lifts the global pause or the pause of one rollout, and approves a
-// rollout that waits on a manual policy. While the network gate is closed it
-// approves a rollout that is not paused whatever its policy: approved, it
-// passes the closed gate one host at a time.
+// rollout that waits on a manual policy of its host group. While the network
+// gate is closed it approves a rollout of a host group bound to the network
+// that is not paused whatever its policy: approved, it passes the closed gate
+// one host at a time.
 func (s *service) Resume(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -641,7 +684,7 @@ func (s *service) Resume(ctx context.Context, actor string, req ScopeRequest) (*
 		return nil, err
 	}
 
-	settings, err := s.Settings(ctx)
+	settings, err := s.groupSettings(ctx, r.HostGroup)
 	if err != nil {
 		return nil, err
 	}
@@ -649,7 +692,8 @@ func (s *service) Resume(ctx context.Context, actor string, req ScopeRequest) (*
 	before := map[string]any{keyPaused: r.Paused, "approved": r.Approved}
 	res := &ActionResult{Rollout: r.ID, Message: "rollout resumed"}
 	plan := s.Plan()
-	gateClosed := plan != nil && !plan.Gate.OK
+	gateClosed := plan != nil && !plan.Gate.OK &&
+		(s.opts.NetworkBinds == nil || s.opts.NetworkBinds(r.HostGroup))
 	approve := !r.Approved &&
 		(settings.RolloutPolicy(r) == fleet.PolicyManual || (gateClosed && !r.Paused))
 
@@ -719,6 +763,31 @@ func (s *service) IgnoreBudget(ctx context.Context, actor string, req ScopeReque
 	return res, s.commitRollout(ctx, actor, "action.ignore-budget", r, map[string]any{
 		keyBefore: map[string]any{keyIgnoreBudget: false},
 		keyAfter:  map[string]any{keyIgnoreBudget: true},
+		keyReason: req.Reason,
+	})
+}
+
+// IgnoreWindow lets the leases of an open rollout pass its host group's
+// closed grant window.
+func (s *service) IgnoreWindow(ctx context.Context, actor string, req ScopeRequest) (*ActionResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	r, err := s.openRollout(ctx, req.Rollout)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &ActionResult{Rollout: r.ID, Message: "rollout passes the grant window"}
+	if r.IgnoreWindow {
+		return res, nil
+	}
+
+	r.IgnoreWindow = true
+
+	return res, s.commitRollout(ctx, actor, "action.ignore-window", r, map[string]any{
+		keyBefore: map[string]any{keyIgnoreWindow: false},
+		keyAfter:  map[string]any{keyIgnoreWindow: true},
 		keyReason: req.Reason,
 	})
 }

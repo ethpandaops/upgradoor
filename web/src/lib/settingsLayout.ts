@@ -9,7 +9,7 @@
 // parent is a setting of the same section. settingsLayout.test.ts fails for a
 // setting the controller serves that is not placed exactly once.
 
-import type { Policy, Settings } from '../api/types';
+import type { Modules, Policy, Settings } from '../api/types';
 
 /** SettingKey is a setting of the page. */
 export type SettingKey = keyof Settings;
@@ -17,6 +17,7 @@ export type SettingKey = keyof Settings;
 /**
  * kinds, teams and actions are policies per name (container kind, team,
  * host action), held as the JSON text of an object of name to policy.
+ * window is a grant window, held as the JSON text of its object.
  */
 export type FieldKind =
   | 'percent'
@@ -27,7 +28,8 @@ export type FieldKind =
   | 'switch'
   | 'kinds'
   | 'teams'
-  | 'actions';
+  | 'actions'
+  | 'window';
 
 export interface FieldSpec {
   key: SettingKey;
@@ -55,6 +57,10 @@ export interface FieldSpec {
   step?: number;
   /** byAction: the setting is changed by its own action (pause and resume), not saved with the form. */
   byAction?: boolean;
+  /** module is the controller module the setting is about; without it the setting is not shown. */
+  module?: keyof Modules;
+  /** layer: a host group can set it too (fleet.HostGroupSettings); the texts given replace these in its form. */
+  layer?: Partial<Pick<FieldSpec, 'label' | 'help' | 'hint'>>;
 }
 
 export interface SectionSpec {
@@ -68,6 +74,10 @@ export interface SectionSpec {
   fields: readonly FieldSpec[];
   /** clientPolicyNote: the section explains that teams also set their policy on the Clients tab. */
   clientPolicyNote?: boolean;
+  /** module is the controller module the section is about; without it the section is not shown. */
+  module?: keyof Modules;
+  /** layer replaces the texts of the section in a host group's form. */
+  layer?: Partial<Pick<SectionSpec, 'title' | 'about'>>;
 }
 
 /** AreaSpec is a titled run of sections. */
@@ -91,7 +101,7 @@ export const POLICY_LABEL: Record<Policy, string> = { auto: 'Automatic', manual:
 const POLICY_TEXT = POLICIES.map(p => `${p}: ${POLICY_MEANING[p]}`).join('; ');
 
 const CANARY_HINT =
-  'Pause a rollout of this kind when its first host (the canary) is ready, until a person resumes it. It applies under either policy: a manual rollout pauses after its canary once it is approved.';
+  'Pause a rollout of this kind when its first host (the canary) is ready, until a person resumes it. It applies under either policy: a manual rollout pauses after its canary once it is approved. Never while Canary is off.';
 
 const canary = (key: SettingKey, kind: string, what: string): FieldSpec => ({
   key,
@@ -99,6 +109,7 @@ const canary = (key: SettingKey, kind: string, what: string): FieldSpec => ({
   kind: 'switch',
   help: `Hold ${what} rollout after its first host is back, until someone resumes it.`,
   hint: CANARY_HINT,
+  layer: {},
 });
 
 const policy = (key: SettingKey, label: string, what: string): FieldSpec => ({
@@ -107,6 +118,7 @@ const policy = (key: SettingKey, label: string, what: string): FieldSpec => ({
   kind: 'policy',
   help: `What happens when hosts report ${what}.`,
   hint: `What the scheduler does with a new rollout of this kind. ${POLICY_TEXT}.`,
+  layer: {},
 });
 
 export const AREAS: readonly AreaSpec[] = [
@@ -119,6 +131,7 @@ export const AREAS: readonly AreaSpec[] = [
         title: 'Pause all',
         about:
           'The emergency switch above everything below: it holds every lease the controller would grant. Open leases finish.',
+        layer: { title: 'Pause', about: 'Holds every lease of the group. Open leases finish.' },
         master: {
           key: 'paused',
           label: 'Global pause',
@@ -126,6 +139,11 @@ export const AREAS: readonly AreaSpec[] = [
           byAction: true,
           help: 'Holds every lease the controller would grant.',
           hint: 'Nothing new is granted while it is on. Open leases finish. Use it before planned work on the devnet. It is set with the pause and resume actions.',
+          layer: {
+            label: 'Pause group',
+            help: 'Holds every lease of the group.',
+            hint: 'Nothing new is granted to the hosts of the group while it is on. Open leases finish. The global pause holds the group as well.',
+          },
         },
         fields: [],
       },
@@ -133,7 +151,12 @@ export const AREAS: readonly AreaSpec[] = [
         id: 'images',
         title: 'Image rollouts',
         about: 'New image digests of the containers.',
-        master: policy('policyImage', 'Policy: images', 'a new image digest'),
+        master: {
+          ...policy('policyImage', 'Policy: images', 'a new image digest'),
+          layer: {
+            help: 'Set, it decides every image rollout of the group, above the kind and team policies.',
+          },
+        },
         fields: [
           {
             key: 'policyKinds',
@@ -148,6 +171,7 @@ export const AREAS: readonly AreaSpec[] = [
             label: 'Team policies',
             kind: 'teams',
             parent: 'policyKinds',
+            module: 'teams',
             help: 'Each team inherits the policy of its kind, or has its own.',
             hint: `The image policy of a team's containers of one kind. A team with its own policy for a kind answers to it; a team that inherits follows the policy of the kind. ${POLICY_TEXT}.`,
           },
@@ -200,6 +224,7 @@ export const AREAS: readonly AreaSpec[] = [
             kind: 'actions',
             help: 'An action a person starts needs no approval.',
             hint: `What the scheduler does when hosts report a host action due. ${POLICY_TEXT}. An action without a policy is manual; an action a person starts needs no approval.`,
+            layer: {},
           },
         ],
       },
@@ -225,6 +250,8 @@ export const AREAS: readonly AreaSpec[] = [
             range: '0 to 100 %',
             help: 'Share of the validator weight that may be down at once.',
             hint: 'Share of the tracked validator weight that may be unavailable at once: hosts being updated, and validators that are not attesting.',
+            module: 'network',
+            layer: {},
           },
           {
             key: 'maxLeasedPercent',
@@ -237,6 +264,7 @@ export const AREAS: readonly AreaSpec[] = [
             range: 'above 0, up to 100 %',
             help: 'Share of the hosts with node work at once, at least one.',
             hint: 'Share of the hosts that may be worked on at once (node and slot work), at least one. Max unavailable limits the validator weight offline; this limits the number of hosts.',
+            layer: {},
           },
           {
             key: 'maxIndependentPercent',
@@ -249,12 +277,39 @@ export const AREAS: readonly AreaSpec[] = [
             range: '0 to 100 %',
             help: 'Share of the hosts updating exporters and sidecars at once.',
             hint: 'Share of the hosts that may update independent containers (exporters, sidecars) at once, at least one. That work has no gate and no validator budget, and counts for no other limit.',
+            layer: {},
+          },
+          {
+            key: 'canary',
+            label: 'Canary',
+            kind: 'switch',
+            help: 'One host of a rollout goes first, alone, before the rest.',
+            hint: 'A rollout sends one host (the canary) alone until its first success; then the rest follow within the limits above. Off, a rollout has no canary stage and never pauses after one.',
+            layer: {},
+          },
+        ],
+      },
+      {
+        id: 'window',
+        title: 'Grant window',
+        about:
+          'When new leases are granted, as a weekly schedule in UTC. While it is closed nothing new is granted; open leases finish.',
+        fields: [
+          {
+            key: 'grantWindow',
+            label: 'Grant window',
+            kind: 'window',
+            range: 'up to 32 spans, each on at least one day, starting at HH:MM UTC, lasting 15m to 24h',
+            help: 'Without a span it is always open.',
+            hint: 'The spans in which the scheduler grants new leases. A span opens at its start on each of its days and may run past midnight. Without a span the window is always open. A person can let one rollout ignore a closed window.',
+            layer: {},
           },
         ],
       },
       {
         id: 'gate',
         title: 'Network gate',
+        module: 'network',
         about: 'When the network is healthy enough to take a host down.',
         fields: [
           {
@@ -296,6 +351,7 @@ export const AREAS: readonly AreaSpec[] = [
             range: '1 to 32',
             help: 'Slots with included attestations before a host is back.',
             hint: 'For how many distinct slots after its operation a host’s validators must have attestations included on the canonical chain before its slot is released, next to the node at head with peers. A host with fewer validators needs one slot per validator.',
+            module: 'network',
           },
           {
             key: 'readyStableFor',
@@ -306,6 +362,7 @@ export const AREAS: readonly AreaSpec[] = [
             range: 'a duration like 1m or 90s, 0 to 30m',
             help: 'How long a host without validators stays healthy first.',
             hint: 'How long the node of a host without validators must stay at head with peers after its operation before its slot is released. 0 releases at its first healthy sync.',
+            layer: {},
           },
           {
             key: 'minPeers',
@@ -316,6 +373,8 @@ export const AREAS: readonly AreaSpec[] = [
             range: 'at least 1',
             help: 'Peers each client needs for the node to count as back.',
             hint: 'Peers each of the execution and the consensus client must have for the node to count as back. The controller asks for at most half of the other nodes.',
+            module: 'network',
+            layer: {},
           },
           {
             key: 'readyPeerShare',
@@ -328,6 +387,7 @@ export const AREAS: readonly AreaSpec[] = [
             range: '0 to 1; 0 is off',
             help: 'Share of the fleet’s median peer count each client needs; 0 is off.',
             hint: 'Share of the fleet’s median peer count that each client must have before a host’s slot is released, next to Min peers: EL against EL, CL against CL, of the hosts that hold no lease, are not broken and are at head with peers. Not applied with fewer than three such hosts. Start with 0.25: a client with a lower peer limit than the others never passes a share above what that limit allows.',
+            module: 'network',
           },
         ],
       },
@@ -362,6 +422,7 @@ export const AREAS: readonly AreaSpec[] = [
             range: 'a duration like 30m or 1h30m, at least 1m',
             help: 'Wait for readiness after the agent is done before the slot fails.',
             hint: 'How long to wait for readiness after the agent reports done before the slot has failed.',
+            layer: {},
           },
           {
             key: 'baselineGrace',
@@ -388,3 +449,36 @@ export function sectionFields(section: SectionSpec): FieldSpec[] {
 
 /** FIELDS is every setting of the page, in display order. */
 export const FIELDS: readonly FieldSpec[] = SECTIONS.flatMap(sectionFields);
+
+/** LAYER_FIELDS are the settings a host group can set, in display order. */
+export const LAYER_FIELDS: readonly FieldSpec[] = FIELDS.filter(f => f.layer !== undefined);
+
+/**
+ * layout is the page for the modules the controller runs. For a host group's
+ * form (layer) it keeps the settings a group can set, with the group's texts,
+ * each as a row of its section: no master in a header, no action of its own.
+ */
+export function layout(modules: Modules, layer = false): AreaSpec[] {
+  const shown = (s: { module?: keyof Modules }) => s.module === undefined || modules[s.module];
+
+  return AREAS.map(area => ({
+    ...area,
+    sections: area.sections.filter(shown).flatMap((section): SectionSpec[] => {
+      if (!layer) {
+        return [
+          {
+            ...section,
+            fields: section.fields.filter(shown),
+            clientPolicyNote: section.clientPolicyNote && modules.teams,
+          },
+        ];
+      }
+      const fields = sectionFields(section)
+        .filter(f => f.layer !== undefined && shown(f))
+        .map(f => ({ ...f, ...f.layer, byAction: false, parent: undefined }));
+      return fields.length === 0
+        ? []
+        : [{ ...section, ...section.layer, master: undefined, fields, clientPolicyNote: false }];
+    }),
+  })).filter(area => area.sections.length > 0);
+}

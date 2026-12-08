@@ -1984,6 +1984,8 @@ func TestPermissionMatrix(t *testing.T) {
 		{"ignore-gate", other, rollout("r-geth"), false, false},
 		{"ignore-budget", own, rollout("r-lighthouse"), true, false},
 		{"ignore-budget", other, rollout("r-geth"), false, false},
+		{"ignore-window", own, rollout("r-lighthouse"), true, false},
+		{"ignore-window", other, rollout("r-geth"), false, false},
 		{"approve-lease", own, approve("r-lighthouse"), true, false},
 		{"approve-lease", other, approve("r-geth"), false, false},
 		{"retry", own, rollout("r-lighthouse"), true, false},

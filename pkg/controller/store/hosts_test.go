@@ -89,6 +89,29 @@ func TestRecordSync(t *testing.T) {
 			assert.Equal(t, []string{}, res.Host.Roles)
 			assert.Empty(t, res.Host.RemoteAddr)
 			assert.Equal(t, at(0), res.Host.FirstSeen)
+			assert.False(t, res.GroupChanged)
+
+			// A certificate for another host group moves the host.
+			grouped := testCert("node-1")
+			grouped.Hash, grouped.Group = "hash-3", "snapshotter"
+
+			res, err = s.RecordSync(ctx, &HostSync{Cert: grouped, Request: testRequest(), At: at(180)})
+			require.NoError(t, err)
+			assert.True(t, res.Changed)
+			assert.True(t, res.GroupChanged)
+			assert.Empty(t, res.PreviousGroup)
+			assert.Equal(t, "snapshotter", res.Host.Group)
+
+			got, err = s.GetHost(ctx, "node-1")
+			require.NoError(t, err)
+			assert.Equal(t, "snapshotter", got.Group)
+
+			grouped.Hash = "hash-4"
+
+			res, err = s.RecordSync(ctx, &HostSync{Cert: grouped, Request: testRequest(), At: at(240)})
+			require.NoError(t, err)
+			assert.False(t, res.GroupChanged, "re-issued for the same group")
+			assert.Equal(t, "snapshotter", res.PreviousGroup)
 		})
 	}
 }
@@ -146,6 +169,20 @@ func TestRecordSyncConfirms(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, moved.Node, stored.Status.Node)
 
+			// The resource readings: stored, but not a change.
+			busy := 42.5
+			used := testRequest(imageNeed("a"))
+			used.Resources = protocol.Resources{
+				CPU:    protocol.CPUStats{Cores: 8, Load1: 3, Busy: &busy},
+				Memory: protocol.MemoryStats{Total: 64 << 30, Available: 9 << 30, SwapUsed: 1 << 20},
+				Disks:  []protocol.DiskStats{{Mount: "/", Total: 1 << 40, Used: 900 << 30, Available: 50 << 30}},
+			}
+			used.Containers[0].Stats = &protocol.ContainerStats{CPU: &busy, Memory: 2 << 30}
+			res = sync(41, used)
+			assert.False(t, res.Changed, "only the resource use moved")
+			assert.Equal(t, used.Resources, res.Host.Status.Resources)
+			assert.Equal(t, used.Containers[0].Stats, res.Host.Status.Containers[0].Stats)
+
 			for name, change := range map[string]func(n *protocol.NodeHealth){
 				"EL syncing":       func(n *protocol.NodeHealth) { n.EL.Syncing = true },
 				"CL not reachable": func(n *protocol.NodeHealth) { n.CL.Reachable = false },
@@ -176,6 +213,26 @@ func TestRecordSyncConfirms(t *testing.T) {
 			assert.Equal(t, int64(2), res.Host.Status.Operation.Pull.BytesDone)
 
 			assert.True(t, sync(56, pulling(protocol.PhaseApplying, 2)).Changed, "a new phase")
+
+			// The texts of busy states and checks: stored, but not a change;
+			// their flags are.
+			checked := func(busy, healthy bool, text string) *protocol.SyncRequest {
+				req := testRequest(imageNeed("a"))
+				req.Busy = []protocol.BusyState{{Name: "job", Busy: busy, Reason: text, Error: text, Scope: protocol.BusyScopeHost}}
+				req.Checks = []protocol.CheckResult{{Name: "api", Healthy: healthy, Error: text}}
+
+				return req
+			}
+
+			assert.True(t, sync(57, checked(true, false, "job 1")).Changed, "busy and checks")
+
+			res = sync(58, checked(true, false, "job 2"))
+			assert.False(t, res.Changed, "only the texts changed")
+			assert.Equal(t, "job 2", res.Host.Status.Busy[0].Reason)
+			assert.Equal(t, "job 2", res.Host.Status.Checks[0].Error)
+
+			assert.True(t, sync(59, checked(false, false, "job 2")).Changed, "no longer busy")
+			assert.True(t, sync(59, checked(false, true, "job 2")).Changed, "healthy")
 
 			res = sync(60, testRequest(imageNeed("a"), imageNeed("b")))
 			assert.True(t, res.Changed, "a new need")

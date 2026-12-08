@@ -1,6 +1,7 @@
 package lease
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,6 +67,12 @@ func (o *operation) begin(ctx context.Context, rec *Record) error {
 
 	if hold := o.hold(); hold.Active() {
 		return o.decline(plan.HoldReason(hold))
+	}
+
+	if !lp.Empty() {
+		if reason := o.busy(ctx); reason != "" && ctx.Err() == nil {
+			return o.decline(reason)
+		}
 	}
 
 	// From the start write on the disruptive phases run to their end.
@@ -158,6 +165,22 @@ func (o *operation) start(lp *plan.LeasePlan) bool {
 	o.r.deps.Notify()
 
 	return true
+}
+
+// busy runs the busy checks and says why the host is busy, "" when it is
+// not. Group-scope checks are the controller's to weigh.
+func (o *operation) busy(ctx context.Context) string {
+	for _, st := range o.r.deps.Host.BusyNow(ctx) {
+		if st.Busy && st.Scope == protocol.BusyScopeHost {
+			if why := cmp.Or(st.Reason, st.Error); why != "" {
+				return fmt.Sprintf("host is busy: %s: %s", st.Name, why)
+			}
+
+			return "host is busy: " + st.Name
+		}
+	}
+
+	return ""
 }
 
 // revokedError ends planning: the lease was withdrawn or cancelled.

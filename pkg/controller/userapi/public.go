@@ -16,6 +16,7 @@ func (s *Handler) handleConfig(w http.ResponseWriter, _ *http.Request) {
 		AuthService:       s.opts.AuthService,
 		UIScript:          s.opts.UIScript,
 		UIScriptIntegrity: s.opts.UIScriptIntegrity,
+		Modules:           s.opts.Modules,
 	})
 }
 

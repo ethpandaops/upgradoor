@@ -4,13 +4,14 @@ import type { ActionCall } from '../api/client';
 import { list, type ActionResult, type HostActionRequest } from '../api/types';
 import { useApp, usePrivateAccess } from '../appContext';
 import { describeCall } from '../lib/actionRequests';
-import { plural } from '../lib/format';
+import { absoluteTime, plural } from '../lib/format';
 import type { SelectionAction } from '../lib/hostActions';
 import type { Verdict } from '../lib/permissions';
 import { ActionShell, Choice } from './ActionShell';
 import { useLive } from './Live';
 import { cx } from './primitives';
 import { ImpactBadge } from './status';
+import { useTargetGroups } from './targetGroups';
 
 /** HostActionIntent starts one configured host action on hosts. */
 export interface HostActionIntent {
@@ -52,16 +53,18 @@ export function HostActionDialog({
   onClose: () => void;
   onDone: (result: ActionResult) => void;
 }) {
-  const { api } = useApp();
+  const { api, config } = useApp();
   const priv = usePrivateAccess();
   const plan = useLive('plan', priv);
-  const network = useLive('public-network');
+  const network = useLive('public-network', config.modules.network);
   const gate = plan.data?.gate ?? network.data;
 
   const choices = intent.action ? intent.choices.filter(c => c.name === intent.action) : intent.choices;
   const [action, setAction] = useState(intent.action ?? '');
   const [pauseAfterCanary, setPauseAfterCanary] = useState(false);
   const [ignoreGate, setIgnoreGate] = useState(false);
+  const [ignoreWindow, setIgnoreWindow] = useState(false);
+  const groups = useTargetGroups(intent.hosts, false, priv);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(undefined);
@@ -70,13 +73,15 @@ export function HostActionDialog({
   const many = intent.hosts.length > 1;
   const gateClosed = gate !== undefined && !gate.ok;
   const skipGate = gateClosed && ignoreGate;
+  const skipWindow = groups.closed !== undefined && ignoreWindow;
 
   const call = useMemo<ActionCall>(() => {
     const body: HostActionRequest = { action, hosts: [...intent.hosts], reason: reason.trim() };
     if (many) body.pauseAfterCanary = pauseAfterCanary;
     if (skipGate) body.ignoreGate = true;
+    if (skipWindow) body.ignoreWindow = true;
     return { action: 'host-action', body };
-  }, [action, intent.hosts, many, pauseAfterCanary, skipGate, reason]);
+  }, [action, intent.hosts, many, pauseAfterCanary, skipGate, skipWindow, reason]);
 
   const submit = async () => {
     setBusy(true);
@@ -99,6 +104,9 @@ export function HostActionDialog({
               'Despite the network state: the hosts pass the closed network gate; the budget, the host limit and the order still apply.',
             ]
           : []),
+        ...(skipWindow
+          ? ["Outside the grant window: the hosts pass their host group's closed grant window. Audited."]
+          : []),
       ]
     : undefined;
 
@@ -115,7 +123,15 @@ export function HostActionDialog({
       hidden={intent.hiddenHosts}
       details={details}
       reason={{ value: reason, onChange: setReason, required: false, onEnter: () => void submit() }}
-      verdict={intentVerdict(intent, choice)}
+      verdict={
+        groups.several.length > 0
+          ? {
+              allowed: false,
+              reason: `the hosts are in several host groups (${groups.several.join(', ')}); select hosts of one group`,
+              by: '',
+            }
+          : intentVerdict(intent, choice)
+      }
       error={error}
       busy={busy}
       onClose={onClose}
@@ -189,6 +205,22 @@ export function HostActionDialog({
             }}
             label="Roll despite network state"
             hint={`The network gate is closed: ${list(gate.reasons).join(' · ') || 'no reason given'}.`}
+          />
+        </div>
+      )}
+      {groups.closed !== undefined && (
+        <div className="rounded-sm border border-warning bg-warning-subtle px-2 py-1.5">
+          <Choice
+            type="checkbox"
+            checked={ignoreWindow}
+            disabled={busy}
+            onChange={() => {
+              setIgnoreWindow(v => !v);
+            }}
+            label="Run outside the grant window"
+            hint={`The grant window of the group ${groups.closed.group} is closed${
+              groups.closed.next ? `; it opens ${absoluteTime(groups.closed.next)}` : ''
+            }. Audited.`}
           />
         </div>
       )}

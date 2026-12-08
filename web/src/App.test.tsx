@@ -152,10 +152,12 @@ describe('the menu of a login', () => {
     }
   });
 
+  const ON = { network: true, teams: true };
+
   it('decides by what the login may do', () => {
     const all = { priv: true, admin: true, hostDetails: true, audit: true, ssh: true };
-    expect(visibleTabs({ ...all, priv: false, admin: false })).toEqual(['overview', 'hosts']);
-    expect(visibleTabs({ ...all, admin: false })).toEqual([
+    expect(visibleTabs({ ...all, priv: false, admin: false }, ON)).toEqual(['overview', 'hosts']);
+    expect(visibleTabs({ ...all, admin: false }, ON)).toEqual([
       'overview',
       'hosts',
       'clients',
@@ -164,17 +166,32 @@ describe('the menu of a login', () => {
       'audit',
       'ssh',
     ]);
-    expect(visibleTabs({ ...all, hostDetails: false })).not.toContain('packages');
-    expect(visibleTabs({ ...all, audit: false })).not.toContain('audit');
-    expect(visibleTabs(all)).toHaveLength(9);
+    expect(visibleTabs({ ...all, hostDetails: false }, ON)).not.toContain('packages');
+    expect(visibleTabs({ ...all, audit: false }, ON)).not.toContain('audit');
+    expect(visibleTabs(all, ON)).toHaveLength(9);
+  });
+
+  it('leaves out the clients without the teams module and the data sources without a network', () => {
+    const all = { priv: true, admin: true, hostDetails: true, audit: true, ssh: true };
+    expect(visibleTabs(all, { network: true, teams: false })).not.toContain('clients');
+    expect(visibleTabs(all, { network: false, teams: true })).toEqual([
+      'overview',
+      'hosts',
+      'clients',
+      'rollouts',
+      'packages',
+      'settings',
+      'audit',
+      'ssh',
+    ]);
   });
 
   it('offers the SSH logins with the feature audit once a host reported one', () => {
     const all = { priv: true, admin: true, hostDetails: true, audit: true, ssh: true };
-    expect(visibleTabs(all)).toContain('ssh');
-    expect(visibleTabs({ ...all, ssh: false })).not.toContain('ssh');
-    expect(visibleTabs({ ...all, audit: false, admin: false })).not.toContain('ssh');
-    expect(visibleTabs({ ...all, priv: false })).not.toContain('ssh');
+    expect(visibleTabs(all, ON)).toContain('ssh');
+    expect(visibleTabs({ ...all, ssh: false }, ON)).not.toContain('ssh');
+    expect(visibleTabs({ ...all, audit: false, admin: false }, ON)).not.toContain('ssh');
+    expect(visibleTabs({ ...all, priv: false }, ON)).not.toContain('ssh');
   });
 
   it('opens the SSH logins at their link once the stream says there are some', async () => {

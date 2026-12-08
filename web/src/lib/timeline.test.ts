@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { QueueEntry } from '../api/types';
-import { clearsByItself, splitQueue, workKind, type StageOf } from './timeline';
+import { clearsByItself, splitQueue, startNote, workKind, type StageOf } from './timeline';
 
 function entry(host: string, position: number, wait: QueueEntry['wait'], reason: string = wait): QueueEntry {
   return { host, position, reason, wait, rollouts: ['r1'] };
@@ -9,13 +9,29 @@ function entry(host: string, position: number, wait: QueueEntry['wait'], reason:
 
 describe('wait kinds', () => {
   it('tells the waits that clear by themselves from the others', () => {
-    expect(clearsByItself('budget')).toBe(true);
-    expect(clearsByItself('order')).toBe(true);
-    expect(clearsByItself('pulls')).toBe(true);
+    const clears = (wait: QueueEntry['wait'], reason: string = wait) => clearsByItself({ wait, reason });
+    expect(clears('budget')).toBe(true);
+    expect(clears('order')).toBe(true);
+    expect(clears('pulls')).toBe(true);
     // The agent lets a failed pull be tried again by itself.
-    expect(clearsByItself('pull')).toBe(true);
-    expect(clearsByItself('gate')).toBe(false);
-    expect(clearsByItself('approval')).toBe(false);
+    expect(clears('pull')).toBe(true);
+    expect(clears('window', 'outside window')).toBe(true);
+    expect(clears('busy', 'busy: snapshot due')).toBe(true);
+    expect(clears('busy', 'busy: state unknown (r3 is stale)')).toBe(false);
+    expect(clears('gate')).toBe(false);
+    expect(clears('approval')).toBe(false);
+  });
+
+  it('says when a host waiting for its window or its busy checks starts', () => {
+    expect(startNote({ wait: 'window', reason: 'outside window, opens 2026-12-05T02:00:00Z' })).toMatch(
+      /^starts when the window opens at 2026-12-0\d \d\d:00:00$/
+    );
+    expect(startNote({ wait: 'window', reason: 'outside window' })).toBe('starts when the window opens');
+    expect(startNote({ wait: 'busy', reason: 'busy: snapshot due' })).toBe(
+      'starts once it is idle · busy: snapshot due'
+    );
+    expect(startNote({ wait: 'busy', reason: 'busy: state unknown (r3 is stale)' })).toBeUndefined();
+    expect(startNote({ wait: 'budget', reason: 'budget' })).toBeUndefined();
   });
 });
 
@@ -63,11 +79,12 @@ describe('splitQueue', () => {
     expect(behind.map(q => q.host)).toEqual(['canary', 'rest']);
   });
 
-  it('lets nobody wait for a host that is held, silent or reports a verb it does not allow', () => {
+  it('lets nobody wait for a host that is held, silent, of unknown busy state or reports a verb it does not allow', () => {
     // The scheduler serves such a host when a person has acted; meanwhile the
     // hosts behind it wait for somebody else, who is on the way.
-    for (const wait of ['held', 'silent', 'verb'] as const) {
-      const queue = [entry('broken', 1, wait), entry('rest', 2, 'order', 'after other')];
+    for (const wait of ['held', 'silent', 'busy', 'verb'] as const) {
+      const reason = wait === 'busy' ? 'busy: state unknown (x is stale)' : wait;
+      const queue = [entry('broken', 1, wait, reason), entry('rest', 2, 'order', 'after other')];
       const { next, behind } = splitQueue(queue, stages({ broken: 1, rest: 3 }));
 
       expect(next.map(q => q.host)).toEqual(['rest']);

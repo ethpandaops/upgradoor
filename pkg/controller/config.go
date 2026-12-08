@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,8 +29,12 @@ import (
 type Config struct {
 	// Server is the HTTP server.
 	Server ServerConfig `yaml:"server"`
-	// Network is the devnet the controller watches.
+	// Fleet is the fleet the controller manages.
+	Fleet FleetConfig `yaml:"fleet"`
+	// Network is the Ethereum network the controller watches, if any.
 	Network NetworkConfig `yaml:"network"`
+	// Modules switch optional features.
+	Modules ModulesConfig `yaml:"modules"`
 	// Agents is how agents are verified and answered.
 	Agents AgentsConfig `yaml:"agents"`
 	// Auth is how users log in.
@@ -63,15 +68,72 @@ type ServerConfig struct {
 	TrustForwardedHeaders bool `yaml:"trustForwardedHeaders"`
 }
 
-// NetworkConfig is the devnet the controller watches.
-type NetworkConfig struct {
-	// Name is the network name certificates must be issued for.
+// FleetConfig is the fleet the controller manages.
+type FleetConfig struct {
+	// Name is the name certificates, answers and seals are bound to; empty
+	// falls back to network.name.
 	Name string `yaml:"name"`
-	// BeaconEndpoints are beacon API base URLs, tried in order.
+}
+
+// NetworkConfig is the Ethereum network the controller watches. It is
+// enabled by its beacon endpoints.
+type NetworkConfig struct {
+	// Name is the network name; it is the fleet name when fleet.name is
+	// empty.
+	Name string `yaml:"name"`
+	// BeaconEndpoints are beacon API base URLs, tried in order; empty
+	// disables the network.
 	BeaconEndpoints []string `yaml:"beaconEndpoints"`
 	// ValidatorRangesURL is the devnet's validator ranges inventory, from
 	// which hosts get their validators; empty gives no host validators.
 	ValidatorRangesURL string `yaml:"validatorRangesUrl"`
+	// HostGroups are the host groups the network gates; empty is all.
+	HostGroups []string `yaml:"hostGroups"`
+}
+
+// Enabled reports whether a beacon endpoint is configured.
+func (n *NetworkConfig) Enabled() bool { return len(n.BeaconEndpoints) > 0 }
+
+// Binds reports whether the network gates hostGroup.
+func (n *NetworkConfig) Binds(hostGroup string) bool {
+	return n.Enabled() && (len(n.HostGroups) == 0 || slices.Contains(n.HostGroups, hostGroup))
+}
+
+// validate checks the network block.
+func (n *NetworkConfig) validate(bad func(key, format string, args ...any)) {
+	if n.Name != "" {
+		if err := identity.ValidateName(n.Name); err != nil {
+			bad("network.name", "%v", err)
+		}
+	}
+
+	if !n.Enabled() {
+		if n.ValidatorRangesURL != "" {
+			bad("network.validatorRangesUrl", "needs network.beaconEndpoints")
+		}
+
+		if len(n.HostGroups) > 0 {
+			bad("network.hostGroups", "needs network.beaconEndpoints")
+		}
+	}
+
+	for i, u := range n.BeaconEndpoints {
+		if parsed, err := url.Parse(u); err != nil || parsed.Host == "" {
+			bad(fmt.Sprintf("network.beaconEndpoints[%d]", i), "%q is not a URL", u)
+		}
+	}
+
+	for i, group := range n.HostGroups {
+		if err := identity.ValidateName(group); err != nil {
+			bad(fmt.Sprintf("network.hostGroups[%d]", i), "%v", err)
+		}
+	}
+}
+
+// ModulesConfig switches optional features.
+type ModulesConfig struct {
+	// Teams enables the client team features.
+	Teams bool `yaml:"teams"`
 }
 
 // AgentsConfig is how agents are verified and answered.
@@ -188,6 +250,7 @@ func (d Duration) Std() time.Duration { return time.Duration(d) }
 func DefaultConfig() Config {
 	return Config{
 		Server:       ServerConfig{Listen: ":8080"},
+		Modules:      ModulesConfig{Teams: true},
 		Auth:         AuthConfig{Service: api.DefaultAuthService},
 		Images:       ImagesConfig{SourceInterval: Duration(upstream.DefaultInterval)},
 		Store:        StoreConfig{DataDir: "/data"},
@@ -378,6 +441,15 @@ func valueNode(t reflect.Type, value string) (*yaml.Node, error) {
 	return doc.Content[0], nil
 }
 
+// FleetName is fleet.name, else network.name.
+func (c *Config) FleetName() string {
+	if c.Fleet.Name != "" {
+		return c.Fleet.Name
+	}
+
+	return c.Network.Name
+}
+
 // Validate checks the configuration; an error names the key.
 func (c *Config) Validate() error {
 	var errs []error
@@ -394,21 +466,17 @@ func (c *Config) Validate() error {
 		bad("store.dataDir", "is required")
 	}
 
-	if c.Network.Name == "" {
-		bad("network.name", "is required")
-	} else if err := identity.ValidateName(c.Network.Name); err != nil {
-		bad("network.name", "%v", err)
+	if c.FleetName() == "" {
+		bad("fleet.name", "is required (network.name stands in when unset)")
 	}
 
-	if len(c.Network.BeaconEndpoints) == 0 {
-		bad("network.beaconEndpoints", "needs at least one beacon API URL")
-	}
-
-	for i, u := range c.Network.BeaconEndpoints {
-		if parsed, err := url.Parse(u); err != nil || parsed.Host == "" {
-			bad(fmt.Sprintf("network.beaconEndpoints[%d]", i), "%q is not a URL", u)
+	if c.Fleet.Name != "" {
+		if err := identity.ValidateName(c.Fleet.Name); err != nil {
+			bad("fleet.name", "%v", err)
 		}
 	}
+
+	c.Network.validate(bad)
 
 	if c.Agents.SignerPublicKey == "" {
 		bad("agents.signerPublicKey", "is required (keygen signer-pubkey)")

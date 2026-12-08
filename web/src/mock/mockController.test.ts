@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { list, type ActionResult, type Audit, type Plan } from '../api/types';
+import { list, type ActionResult, type Audit, type HostGroups, type Plan } from '../api/types';
+import { buildViews, WireDoc, type DocBody } from '../api/wire';
 import { actorKindOf, auditActionOf, groupOf } from '../lib/auditCatalog';
 import { MockController } from './mockController';
 
@@ -81,7 +82,7 @@ describe('MockController event streams', () => {
 
     const [snap] = await readEvents(res, 'snap');
     expect(Object.keys(snap?.data as object).sort()).toEqual(
-      ['a', 'c', 'd', 'h', 'i', 'im', 'le', 'm', 'n', 'pl', 'q', 'ro', 's', 'sl', 't', 'v'].sort()
+      ['a', 'c', 'd', 'g', 'h', 'i', 'im', 'le', 'm', 'n', 'pl', 'q', 'ro', 's', 'sl', 't', 'v'].sort()
     );
 
     // Nothing changed: publishing again says nothing.
@@ -171,5 +172,81 @@ describe('MockController audit log', () => {
       'GET'
     );
     expect(list(older.entries).every(e => e.id < people.nextBefore && e.target === 'settings')).toBe(true);
+  });
+});
+
+describe('MockController host groups', () => {
+  it('serves the groups fleet: rows on the stream, the settings, and null as inherit', async () => {
+    const mock = new MockController({ fleet: 'groups' });
+    const res = await mock.fetch('/api/v1/events');
+    const [snap] = await readEvents(res, 'snap');
+    const data = snap?.data as { s: string[] };
+
+    const doc = new WireDoc('');
+    doc.apply(snap?.data as DocBody, true);
+    const views = buildViews(doc, data.s, true, Date.now());
+    const groups = list(views.hostGroups?.groups);
+    expect(groups.map(g => g.name)).toEqual(['', 'benchmark-ci', 'sync-test-ci']);
+    expect(groups[1]?.hosts).toBe(0);
+    expect(groups[1]?.settings.paused).toBe(true);
+    expect(groups[2]?.effective.maxLeasedPercent).toBe(50);
+    expect(Object.keys(views.plan?.hostGroups ?? {}).sort()).toEqual(['', 'sync-test-ci']);
+
+    const runner = list(views.hosts?.hosts).find(h => h.name === 'tooling-1');
+    expect(runner?.group).toBe('sync-test-ci');
+    expect(runner?.plan.busy).toBe('ci-job: job 4711 running');
+    expect(runner?.checksFailing).toEqual(['disk']);
+
+    const put = await call<HostGroups>(
+      mock,
+      'host-groups/sync-test-ci/settings',
+      { maxLeasedPercent: null, policyReboot: 'auto' },
+      'PUT'
+    );
+    const ci = list(put.groups).find(g => g.name === 'sync-test-ci');
+    expect(ci?.settings).toEqual({ policyImage: 'auto', canary: false, policyReboot: 'auto' });
+    expect(ci?.effective.maxLeasedPercent).toBe(mock.data.settings.maxLeasedPercent);
+
+    const refused = await mock.fetch('/api/v1/host-groups/sync-test-ci/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ policyClients: {} }),
+    });
+    expect(refused.status).toBe(400);
+  });
+
+  it('refuses a manual action on hosts of several groups', async () => {
+    const mock = new MockController({ fleet: 'groups' });
+    for (const path of ['actions/reboot', 'actions/host-action']) {
+      const res = await mock.fetch(`/api/v1/${path}`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'restart', hosts: ['teku-besu-1', 'tooling-1'], all: false, reason: '' }),
+      });
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('hosts of several groups selected: default, sync-test-ci');
+    }
+  });
+
+  it('keeps the members of a rollout out of a closed grant window until it ignores the window', async () => {
+    const mock = new MockController({ fleet: 'groups' });
+    mock.data.hostGroupLayers['sync-test-ci'] = {
+      grantWindow: { spans: [{ days: ['sat'], start: '02:00', duration: '4h' }] },
+    };
+    const { rollout } = await call<ActionResult>(mock, 'actions/roll', {
+      hosts: ['tooling-1'],
+      all: false,
+      containers: [],
+      staggered: true,
+      force: false,
+      ignoreBudget: false,
+      reason: '',
+    });
+    const waiting = async () =>
+      list((await call<Plan>(mock, 'plan', undefined, 'GET')).queue).find(q => q.host === 'tooling-1');
+
+    expect(await waiting()).toMatchObject({ wait: 'window', rollout });
+    expect((await waiting())?.reason).toMatch(/^outside window, opens \d{4}-\d\d-\d\dT02:00:00Z$/);
+
+    await call<ActionResult>(mock, 'actions/ignore-window', { rollout, reason: 'urgent' });
+    expect((await waiting())?.wait).not.toBe('window');
   });
 });

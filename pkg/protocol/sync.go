@@ -106,6 +106,13 @@ type SyncRequest struct {
 	Features []string `json:"features,omitempty"`
 	// SSH is the SSH login history, with FeatureSSHLogins.
 	SSH *SSHReport `json:"ssh,omitempty"`
+
+	// Busy are the host's busy checks in configuration order, every
+	// configured one on every sync, at most MaxBusyChecks.
+	Busy []BusyState `json:"busy,omitempty"`
+	// Checks are the host's health checks, sorted by name, at most
+	// MaxChecks.
+	Checks []CheckResult `json:"checks,omitempty"`
 }
 
 // Hold is the agent's hold state. The agent owns its holds: the controller
@@ -534,6 +541,44 @@ type CLHealth struct {
 	Error        string `json:"error,omitempty"`
 }
 
+// BusyScope is what a busy check keeps from being disrupted.
+type BusyScope string
+
+// Busy scopes.
+const (
+	// BusyScopeHost: while busy, the host itself gets no lease.
+	BusyScopeHost BusyScope = "host"
+	// BusyScopeGroup: while busy, no other host of the host's group gets a
+	// lease.
+	BusyScopeGroup BusyScope = "group"
+)
+
+// Valid reports whether the scope is a known one.
+func (s BusyScope) Valid() bool {
+	return s == BusyScopeHost || s == BusyScopeGroup
+}
+
+// BusyState is the result of one busy check.
+type BusyState struct {
+	Name string `json:"name"`
+	// Busy is true while the host must not be disrupted, and when the check
+	// could not run.
+	Busy bool `json:"busy"`
+	// Reason says what keeps the host busy, at most MaxCheckText bytes.
+	Reason string    `json:"reason,omitempty"`
+	Scope  BusyScope `json:"scope"`
+	// Error is why the check could not run, at most MaxCheckText bytes.
+	Error string `json:"error,omitempty"`
+}
+
+// CheckResult is the result of one health check.
+type CheckResult struct {
+	Name    string `json:"name"`
+	Healthy bool   `json:"healthy"`
+	// Error says why the check is not healthy, at most MaxCheckText bytes.
+	Error string `json:"error,omitempty"`
+}
+
 // OSSummary is the part of the OS state carried in every sync. It is served
 // to authenticated users only.
 type OSSummary struct {
@@ -603,6 +648,16 @@ const MaxTags = 64
 
 // MaxRoles bounds SyncRequest.Roles.
 const MaxRoles = 32
+
+// MaxBusyChecks bounds SyncRequest.Busy.
+const MaxBusyChecks = 8
+
+// MaxChecks bounds SyncRequest.Checks.
+const MaxChecks = 16
+
+// MaxCheckText bounds the reason and error texts of busy and health checks,
+// in bytes.
+const MaxCheckText = 512
 
 // MaxHolds bounds Hold.Holds: the host's own, staff's and one per team.
 const MaxHolds = MaxOwners + 2

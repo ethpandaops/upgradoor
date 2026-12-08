@@ -52,20 +52,21 @@ func clRank(cl *protocol.CLHealth, minPeers int) int {
 
 // readiness returns the component a host's unreadiness starts at and what it
 // is, from its last sync: el when the EL is not ok, else cl when the CL is
-// not, else the first probed kind that is not healthy, else vc when most of
-// its validators with a duty did not attest. Both are empty for a host that
-// is ready, stale or has not synced.
+// not, else the first probed kind that is not healthy, else no component for
+// the first health check that is not healthy, else, in a host group bound to
+// the network, vc when most of its validators with a duty did not attest.
+// Both are empty for a host that is ready, stale or has not synced.
 func (p *pass) readiness(hv *hostView) (root protocol.ContainerKind, unready string) {
 	st := hv.h.Status
 	if st == nil || hv.stale {
 		return "", ""
 	}
 
-	minPeers := p.minPeers()
+	floor := minPeers(hv.g)
 	node := st.Node
 
-	if missing := node.Missing(minPeers); missing != "" {
-		if node.EL != nil && elRank(node.EL, minPeers) < nodeOK {
+	if missing := node.Missing(floor); missing != "" {
+		if node.EL != nil && elRank(node.EL, floor) < nodeOK {
 			return protocol.KindEL, missing
 		}
 
@@ -78,8 +79,12 @@ func (p *pass) readiness(hv *hostView) (root protocol.ContainerKind, unready str
 		}
 	}
 
+	if note := failingCheck(st); note != "" {
+		return "", note
+	}
+
 	// Scattered misses are a devnet's normal: only most of them missing is.
-	if hv.duty > 0 && hv.live*2 < hv.duty {
+	if hv.g.network && hv.duty > 0 && hv.live*2 < hv.duty {
 		return protocol.KindVC, fmt.Sprintf("validators: %d of %d attesting", hv.live, hv.duty)
 	}
 
@@ -100,6 +105,12 @@ func (p *pass) baseline(hv *hostView) *fleet.LeaseBaseline {
 		Root: hv.root, Unready: hv.unready,
 	}
 
+	for _, c := range st.Checks {
+		if !c.Healthy {
+			b.FailingChecks = append(b.FailingChecks, c.Name)
+		}
+	}
+
 	for i := range st.Containers {
 		if c := &st.Containers[i]; c.Managed {
 			b.Containers = append(b.Containers, fleet.BaselineContainer{
@@ -108,7 +119,7 @@ func (p *pass) baseline(hv *hostView) *fleet.LeaseBaseline {
 		}
 	}
 
-	if _, below := p.comparePeers(st.Node); below != "" {
+	if _, below := p.comparePeers(hv.g, st.Node); below != "" {
 		b.BelowFleet = below
 		b.Unready = cmpOr(b.Unready, below)
 	}
@@ -192,7 +203,7 @@ func (p *pass) noWorse(
 	l.NoWorseUntil = &until
 
 	graceEnd := later(*l.AgentDoneAt, p.w.Since).Add(p.set.BaselineGrace.Std())
-	stableAt := l.NoWorseSince.Add(p.set.ReadyStableFor.Std())
+	stableAt := l.NoWorseSince.Add(hv.g.set.ReadyStableFor.Std())
 
 	if !p.now.Before(graceEnd) && !seen.Before(stableAt) {
 		return true, "", prefix + "no worse"
@@ -208,7 +219,7 @@ func (p *pass) noWorse(
 func (p *pass) compareBaseline(l *fleet.Lease, hv *hostView, peers func() string) (worse, pending string) {
 	b := l.Baseline
 	node := hv.h.Status.Node
-	minPeers := p.minPeers()
+	floor := minPeers(hv.g)
 
 	if was := b.Node.EL; was != nil {
 		now := node.EL
@@ -216,7 +227,7 @@ func (p *pass) compareBaseline(l *fleet.Lease, hv *hostView, peers func() string
 			return "the EL probe is gone", ""
 		}
 
-		if r, r0 := elRank(now, minPeers), elRank(was, minPeers); r < r0 {
+		if r, r0 := elRank(now, floor), elRank(was, floor); r < r0 {
 			return "EL " + nodeRankWords[r] + ", was " + nodeRankWords[r0], ""
 		}
 
@@ -231,7 +242,7 @@ func (p *pass) compareBaseline(l *fleet.Lease, hv *hostView, peers func() string
 			return "the CL probe is gone", ""
 		}
 
-		if r, r0 := clRank(now, minPeers), clRank(was, minPeers); r < r0 {
+		if r, r0 := clRank(now, floor), clRank(was, floor); r < r0 {
 			return "CL " + nodeRankWords[r] + ", was " + nodeRankWords[r0], ""
 		}
 
@@ -246,9 +257,15 @@ func (p *pass) compareBaseline(l *fleet.Lease, hv *hostView, peers func() string
 		}
 	}
 
+	for _, c := range hv.h.Status.Checks {
+		if !c.Healthy && !slices.Contains(b.FailingChecks, c.Name) {
+			return checkNote(c) + ", healthy before", ""
+		}
+	}
+
 	// Validators that did not attest before need not attest now; others
 	// must, as the full check asks.
-	if hv.weight > 0 && (!b.LiveKnown || b.Duty == 0 || b.Live > 0) {
+	if hv.g.network && hv.weight > 0 && (!b.LiveKnown || b.Duty == 0 || b.Live > 0) {
 		if ok, note := p.validatorsReady(l, hv); !ok {
 			return "", note
 		}
@@ -313,7 +330,7 @@ const (
 // something else last: serving it proves little and its readiness check is
 // lenient.
 func (p *pass) servingRank(r *fleet.Rollout, hv *hostView) int {
-	if hv.root == "" {
+	if hv.unready == "" {
 		return rankHealthy
 	}
 

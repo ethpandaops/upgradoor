@@ -2,20 +2,27 @@ import { list, type Policy } from '../api/types';
 import { useLive } from '../components/Live';
 import { actionPolicyNames } from '../lib/hostActions';
 import { parsePolicies, policiesText, type FieldSpec } from '../lib/settingsForm';
-import { PolicySwitch, TreeMarks, TreeRow, type FieldState } from './settingsParts';
+import { InheritField, POLICY_CHOICES, PolicySwitch, TreeMarks, TreeRow, type FieldState } from './settingsParts';
 
 /**
  * ActionPolicies edits the policy of each host action (actionPolicies): the
  * actions the hosts report and those that have a policy, each auto or manual.
- * An action without a policy is manual.
+ * An action without a policy is manual. In a host group's layer each action
+ * inherits the global policy or has its own.
  */
 export function ActionPolicies({ spec, state }: { spec: FieldSpec; state: FieldState }) {
   const hosts = list(useLive('hosts').data?.hosts);
-  const policies = parsePolicies(state.value) ?? {};
-  const names = actionPolicyNames(hosts, { ...(parsePolicies(state.stored) ?? {}), ...policies });
+  const layer = state.layer;
+  const policies = (layer?.inherits ? {} : parsePolicies(state.value)) ?? {};
+  const inherited = (layer && parsePolicies(layer.inherited)) ?? {};
+  const names = actionPolicyNames(hosts, { ...inherited, ...(parsePolicies(state.stored) ?? {}), ...policies });
 
-  const set = (name: string, policy: Policy) => {
-    state.set(policiesText({ ...policies, [name]: policy }));
+  const set = (name: string, policy: Policy | undefined) => {
+    const next = { ...policies };
+    if (policy === undefined) Reflect.deleteProperty(next, name);
+    else next[name] = policy;
+    if (layer && Object.keys(next).length === 0) layer.inherit();
+    else state.set(policiesText(next));
   };
 
   return (
@@ -27,15 +34,30 @@ export function ActionPolicies({ spec, state }: { spec: FieldSpec; state: FieldS
           {names.map(name => (
             <li key={name}>
               <TreeRow depth={0} name={<span className="font-mono text-xs/5 font-medium">{name}</span>}>
-                <PolicySwitch
-                  label={`Policy of the action ${name}`}
-                  value={policies[name] ?? 'manual'}
-                  disabled={state.disabled}
-                  reason={state.reason}
-                  onChange={p => {
-                    if (p !== 'inherit') set(name, p);
-                  }}
-                />
+                {layer ? (
+                  <InheritField
+                    label={`Policy of the action ${name}`}
+                    own={policies[name]}
+                    inherited={inherited[name] ?? 'manual'}
+                    chain={`inherits the global policy: ${inherited[name] ?? 'manual'}`}
+                    choices={POLICY_CHOICES}
+                    disabled={state.disabled}
+                    reason={state.reason}
+                    onChange={p => {
+                      set(name, p);
+                    }}
+                  />
+                ) : (
+                  <PolicySwitch
+                    label={`Policy of the action ${name}`}
+                    value={policies[name] ?? 'manual'}
+                    disabled={state.disabled}
+                    reason={state.reason}
+                    onChange={p => {
+                      set(name, p);
+                    }}
+                  />
+                )}
               </TreeRow>
             </li>
           ))}

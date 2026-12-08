@@ -590,6 +590,49 @@ func TestRolloutOpensPerCause(t *testing.T) {
 	assert.Len(t, b.w.Rollouts, 3)
 }
 
+// Each host group has rollouts of its own for the same cause, each with its
+// own canary; the default group's keys are unscoped.
+func TestRolloutPerHostGroup(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.w.Settings.MaxUnavailablePercent = 100
+	b.w.Settings.MaxLeasedPercent = 100
+
+	for _, name := range []string{"a1", "a2", "c1", "c2"} {
+		h := b.host(name, 0)
+		if name[0] == 'c' {
+			h.Group = "ci"
+		}
+
+		b.wants(name, packagesNeed("2.0"))
+	}
+
+	b.step()
+
+	def := b.mustRollout(packagesKey("2.0"))
+	ci := b.mustRollout("hg:ci/" + packagesKey("2.0"))
+	require.Len(t, b.w.Rollouts, 2)
+
+	assert.Empty(t, def.HostGroup)
+	assert.ElementsMatch(t, []string{"a1", "a2"}, slices.Collect(maps.Keys(memberStates(def))))
+	assert.Equal(t, "a1", def.Canary)
+
+	assert.Equal(t, "ci", ci.HostGroup)
+	assert.ElementsMatch(t, []string{"c1", "c2"}, slices.Collect(maps.Keys(memberStates(ci))))
+	assert.Equal(t, "c1", ci.Canary)
+
+	assert.Equal(t, []string{"a1", "c1"}, b.leasedHosts())
+
+	// The group's hosts move on to newer packages: only its rollout is
+	// superseded.
+	b.get("c1").Status.Needs = []protocol.Need{packagesNeed("3.0")}
+	b.get("c2").Status.Needs = []protocol.Need{packagesNeed("3.0")}
+	b.step()
+
+	assert.Equal(t, fleet.RolloutSuperseded, b.closed("hg:ci/"+packagesKey("2.0")).State)
+	assert.Equal(t, "ci", b.mustRollout("hg:ci/"+packagesKey("3.0")).HostGroup)
+	assert.Equal(t, fleet.RolloutActive, b.mustRollout(packagesKey("2.0")).State)
+}
+
 func TestImageSupersedeCarriesFailedHostsFirst(t *testing.T) {
 	b := newWorldBuilder(t)
 	b.w.Settings.MaxUnavailablePercent = 100
@@ -867,6 +910,32 @@ func TestMembership(t *testing.T) {
 		r = b.mustRollout(key)
 		assert.Equal(t, fleet.HostPending, r.Host("slow").State)
 		assert.Nil(t, r.Host("fixed"), "no lease of the rollout served it")
+	})
+
+	t.Run("only hosts of the rollout's host group are members", func(t *testing.T) {
+		b := newWorldBuilder(t)
+		b.w.Settings.MaxLeasedPercent = 100
+		b.host("reporter", 0)
+		b.host("slow", 0)
+		b.host("ci-reporter", 0).Group = "ci"
+		b.host("ci-slow", 0).Group = "ci"
+		b.wantsImage("reporter", imgLighthouse, digestA)
+		b.wantsImage("ci-reporter", imgLighthouse, digestA)
+
+		for _, name := range []string{"slow", "ci-slow"} {
+			b.get(name).Status.Containers = []protocol.Container{
+				container("c", imgLighthouse, digestOld, digestOld, b.w.Now),
+			}
+		}
+
+		b.step()
+
+		assert.Equal(t, map[string]fleet.HostState{
+			"reporter": fleet.HostLeased, "slow": fleet.HostExpected,
+		}, memberStates(b.mustRollout(key)))
+		assert.Equal(t, map[string]fleet.HostState{
+			"ci-reporter": fleet.HostLeased, "ci-slow": fleet.HostExpected,
+		}, memberStates(b.mustRollout(scopedKey("ci", key))))
 	})
 
 	t.Run("an expected host with validators is waited for as the canary only for hostStaleAfter", func(t *testing.T) {
@@ -1755,4 +1824,47 @@ func TestManualNeedsAreWithdrawn(t *testing.T) {
 	h.sync(skipped, func(st *protocol.SyncRequest) { st.Needs = nil })
 	h.tick()
 	assert.Empty(t, withdraws(skipped))
+}
+
+// A rollout of a host group without canary has none: its hosts go up to the
+// host limit at once, a repaired host does not become one, and the first
+// success pauses nothing.
+func TestHostGroupWithoutCanary(t *testing.T) {
+	setup := func(t *testing.T) *worldBuilder {
+		t.Helper()
+
+		b := newWorldBuilder(t)
+		off, all := false, 100.0
+		b.w.Settings.PauseAfterCanaryPackages = true
+		b.w.HostGroupSettings = map[string]fleet.HostGroupSettings{"ci": {Canary: &off, MaxLeasedPercent: &all}}
+
+		for _, name := range []string{"c0", "c1", "c2", "c3"} {
+			b.host(name, 0).Group = "ci"
+			b.wants(name, packagesNeed("2.0"))
+		}
+
+		return b
+	}
+
+	t.Run("all at once", func(t *testing.T) {
+		b := setup(t)
+		b.step()
+
+		assert.Equal(t, []string{"c0", "c1", "c2", "c3"}, b.leasedHosts())
+		assert.Empty(t, b.mustRollout(scopedKey("ci", packagesKey("2.0"))).Canary)
+	})
+
+	t.Run("repaired first, then the rest", func(t *testing.T) {
+		b := setup(t)
+		b.broke("c0", packagesNeed("2.0"))
+		b.step()
+		require.Equal(t, []string{"c0"}, b.leasedHosts())
+
+		b.serve("c0")
+
+		r := b.mustRollout(scopedKey("ci", packagesKey("2.0")))
+		assert.Empty(t, r.Canary)
+		assert.False(t, r.Paused)
+		assert.Equal(t, []string{"c1", "c2", "c3"}, b.leasedHosts())
+	})
 }

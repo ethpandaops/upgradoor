@@ -147,6 +147,7 @@ func TestRollouts(t *testing.T) {
 			packages.Team, packages.ContainerKind, packages.Targets = "", "", nil
 			packages.Packages = []protocol.PackageChange{{Name: "docker-ce", From: "1", To: "2"}}
 			packages.Reason = "node-2 failed: \"exit 1\""
+			packages.HostGroup = "ci"
 			packages.Paused, packages.Force, packages.IgnoreBudget, packages.IgnoreGate = true, true, true, true
 			packages.Hosts[1].State = fleet.HostFailed
 			packages.Hosts[1].LeaseID = "l9"
@@ -169,6 +170,11 @@ func TestRollouts(t *testing.T) {
 				require.NoError(t, getErr)
 				assert.Equal(t, want, got)
 			}
+
+			var grp string
+
+			require.NoError(t, rawDB(t, s).QueryRow(`SELECT grp FROM rollouts WHERE id = 'r-packages'`).Scan(&grp))
+			assert.Equal(t, "ci", grp)
 
 			tests := []struct {
 				name   string

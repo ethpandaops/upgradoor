@@ -44,6 +44,8 @@ func (r *recorder) Record(rec *Record) {
 
 func (r *recorder) LeaseResult(string, *protocol.Need, *protocol.Step) {}
 
+func (r *recorder) HookResult(string, string, *protocol.ActionResult, string) {}
+
 // testFiles is a Files on a file in a temp directory, with a settable clock.
 type testFiles struct {
 	Files

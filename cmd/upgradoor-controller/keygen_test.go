@@ -64,6 +64,26 @@ func TestHostCertCertifiesThePublicKey(t *testing.T) {
 	require.ErrorIs(t, err, identity.ErrWrongNetwork)
 }
 
+func TestHostCertGroup(t *testing.T) {
+	key, err := identity.GenerateHostKey()
+	require.NoError(t, err)
+
+	pub := identity.EncodePublicKey(identity.PublicKey(key))
+
+	cert, err := runKeygen(t, "", "host-cert", "--network", "core-infra",
+		"--hostname", "snapshotter-1", "--group", "snapshotter-mainnet", "--public-key", pub)
+	require.NoError(t, err)
+
+	signer, err := runKeygen(t, "", "signer-pubkey")
+	require.NoError(t, err)
+
+	out, err := runKeygen(t, cert, "verify-cert", "--network", "core-infra",
+		"--signer-public-key", strings.TrimSpace(signer))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"hostname":"snapshotter-1","network":"core-infra",`+
+		`"group":"snapshotter-mainnet","publicKey":"`+pub+`"}`, out)
+}
+
 func TestHostCertRejectsInput(t *testing.T) {
 	key, err := identity.GenerateHostKey()
 	require.NoError(t, err)
@@ -79,6 +99,8 @@ func TestHostCertRejectsInput(t *testing.T) {
 		{"private key", []string{"--network", "n", "--hostname", "a",
 			"--public-key", identity.EncodePrivateKey(key)}},
 		{"bad hostname", []string{"--network", "n", "--hostname", "a/b", "--public-key", pub}},
+		{"bad group", []string{"--network", "n", "--hostname", "a", "--group", "a/b",
+			"--public-key", pub}},
 		{"seed argument", []string{"--network", "n", "--hostname", "a", "--public-key", pub,
 			testSeed}},
 	}

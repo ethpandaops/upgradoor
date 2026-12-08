@@ -141,7 +141,7 @@ func (c *Config) ApplyDefaults() {
 }
 
 // Validate checks the controller section, the roles, the host section, the
-// sshLogins section and the policy, in that order.
+// sshLogins section, the policy and what needs Docker, in that order.
 func (c *Config) Validate() error {
 	if err := c.Controller.Validate(); err != nil {
 		return err
@@ -165,7 +165,41 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	return c.Policy.Validate()
+	if err := c.Policy.Validate(); err != nil {
+		return err
+	}
+
+	return c.validateNoDocker()
+}
+
+// validateNoDocker refuses what rolls containers or overrides them when
+// docker.enabled is false.
+func (c *Config) validateNoDocker() error {
+	const why = "not allowed without Docker (docker.enabled is false)"
+
+	if !c.Host.Docker.Disabled() {
+		return nil
+	}
+
+	if slices.Contains(c.Policy.Verbs, protocol.VerbRoll) {
+		return errors.New("verbs: roll " + why)
+	}
+
+	if c.Policy.DefaultPolicy == plan.DefaultRoll {
+		return errors.New("defaultPolicy: roll " + why)
+	}
+
+	for _, kind := range slices.Sorted(maps.Keys(c.Policy.KindPolicies)) {
+		if c.Policy.KindPolicies[kind].Roll {
+			return fmt.Errorf("kindPolicies.%s.roll: true %s", kind, why)
+		}
+	}
+
+	if c.Local.OverridesFile != "" {
+		return errors.New("overridesFile: " + why)
+	}
+
+	return nil
 }
 
 // defaulted reports whether ApplyDefaults ran.
@@ -173,5 +207,5 @@ func (c *Config) defaulted() bool {
 	return c.StateDir != "" && c.Local.ManagedFile != "" && c.Local.Socket.Path != "" &&
 		c.Controller.SyncInterval > 0 && c.Controller.LeaseSyncInterval > 0 &&
 		c.Controller.MinSyncInterval > 0 && c.Controller.MaxSyncInterval >= c.Controller.MinSyncInterval &&
-		c.Host.Docker.AuthFile != "" && c.Verify.Window > 0 && c.Verify.Timeout > 0
+		(c.Host.Docker.Disabled() || c.Host.Docker.AuthFile != "") && c.Verify.Window > 0 && c.Verify.Timeout > 0
 }

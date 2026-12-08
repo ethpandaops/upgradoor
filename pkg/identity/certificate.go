@@ -69,6 +69,7 @@ type Claims struct {
 	Issuer  string       `json:"iss"`
 	Network string       `json:"net"`
 	Subject string       `json:"sub"`
+	Group   string       `json:"grp,omitempty"` // host group; empty is the default group
 	Cnf     Confirmation `json:"cnf"`
 }
 
@@ -90,6 +91,7 @@ func (c *Claims) HostKey() (*mldsa.PublicKey, error) {
 type CertificateSpec struct {
 	Network  string
 	Hostname string
+	Group    string // optional host group
 }
 
 // IssueCertificate derives the signer key from seed and returns the
@@ -116,10 +118,17 @@ func SignCertificate(
 		return "", err
 	}
 
+	if spec.Group != "" {
+		if err := ValidateName(spec.Group); err != nil {
+			return "", err
+		}
+	}
+
 	claims := Claims{
 		Issuer:  Issuer,
 		Network: spec.Network,
 		Subject: spec.Hostname,
+		Group:   spec.Group,
 		Cnf: Confirmation{JWK: JWK{
 			Kty: jwkKeyType,
 			Alg: Algorithm,
@@ -168,6 +177,12 @@ func VerifyCertificate(
 
 	if err := ValidateName(claims.Subject); err != nil {
 		return nil, fmt.Errorf("%w: subject: %w", ErrBadCertificate, err)
+	}
+
+	if claims.Group != "" {
+		if err := ValidateName(claims.Group); err != nil {
+			return nil, fmt.Errorf("%w: group: %w", ErrBadCertificate, err)
+		}
 	}
 
 	if _, err := claims.HostKey(); err != nil {
@@ -260,6 +275,7 @@ const maxCertificate = 64 << 10
 type CertificateInfo struct {
 	Hostname  string `json:"hostname"`
 	Network   string `json:"network"`
+	Group     string `json:"group,omitempty"`
 	PublicKey string `json:"publicKey"`
 }
 
@@ -290,6 +306,7 @@ func ReadCertificate(r io.Reader, signerKey, network string) (*CertificateInfo, 
 	}
 
 	return &CertificateInfo{
-		Hostname: cert.Subject, Network: cert.Network, PublicKey: cert.Cnf.JWK.Pub,
+		Hostname: cert.Subject, Network: cert.Network, Group: cert.Group,
+		PublicKey: cert.Cnf.JWK.Pub,
 	}, nil
 }

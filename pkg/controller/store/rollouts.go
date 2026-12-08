@@ -460,17 +460,18 @@ func upsertRollout(ctx context.Context, tx *sql.Tx, rollout *fleet.Rollout) erro
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO rollouts (id, kind, key, state, created_at, updated_at, ended_at, data)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO rollouts (id, kind, key, grp, state, created_at, updated_at, ended_at, data)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			kind = excluded.kind,
 			key = excluded.key,
+			grp = excluded.grp,
 			state = excluded.state,
 			created_at = excluded.created_at,
 			updated_at = excluded.updated_at,
 			ended_at = excluded.ended_at,
 			data = excluded.data`,
-		rollout.ID, string(rollout.Kind), rollout.Key, string(rollout.State),
+		rollout.ID, string(rollout.Kind), rollout.Key, rollout.HostGroup, string(rollout.State),
 		millis(rollout.CreatedAt), millis(rollout.UpdatedAt), nullMillis(rollout.EndedAt),
 		string(data))
 	if err != nil {

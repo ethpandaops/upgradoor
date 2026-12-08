@@ -2,11 +2,19 @@
 // The rules mirror fleet.Settings.Validate. The fields and their places on
 // the page are declared in settingsLayout.
 
-import type { Policy, Settings } from '../api/types';
+import type { HostGroupSettings, Policy, Settings, Weekday, WindowSpan } from '../api/types';
 import { formatGoDuration, normalizeGoDuration, parseGoDuration } from './goDuration';
-import { FIELDS, POLICIES, type FieldSpec, type SettingKey } from './settingsLayout';
+import { FIELDS, LAYER_FIELDS, POLICIES, type FieldSpec, type SettingKey } from './settingsLayout';
 
-export { FIELDS, POLICIES, POLICY_LABEL, POLICY_MEANING, type FieldSpec, type SettingKey } from './settingsLayout';
+export {
+  FIELDS,
+  LAYER_FIELDS,
+  POLICIES,
+  POLICY_LABEL,
+  POLICY_MEANING,
+  type FieldSpec,
+  type SettingKey,
+} from './settingsLayout';
 
 /** fieldSpec returns the spec of a setting. */
 export function fieldSpec(key: SettingKey): FieldSpec {
@@ -20,9 +28,17 @@ export function isPolicyMap(spec: FieldSpec): boolean {
   return spec.kind === 'kinds' || spec.kind === 'teams' || spec.kind === 'actions';
 }
 
-/** valueText renders a stored or typed value for a person: with its unit, a switch as on or off. */
-export function valueText(spec: FieldSpec, value: string): string {
+/**
+ * valueText renders a stored or typed value for a person: with its unit, a
+ * switch as on or off. A layer's action policies are listed whole: there an
+ * action not listed inherits.
+ */
+export function valueText(spec: FieldSpec, value: string, layer = false): string {
   if (spec.kind === 'switch') return value === 'true' ? 'on' : 'off';
+  if (spec.kind === 'actions' && layer) {
+    const set = Object.entries(parsePolicies(value) ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    return set.length === 0 ? 'every action inherits' : set.map(([name, p]) => `${name} ${p}`).join(', ');
+  }
   if (spec.kind === 'actions') {
     const auto = autoActions(parsePolicies(value) ?? {});
     return auto.length === 0 ? 'every action manual' : `${auto.join(', ')} auto`;
@@ -41,12 +57,93 @@ export function valueText(spec: FieldSpec, value: string): string {
       );
     return set.length === 0 ? 'every team inherits' : set.join(', ');
   }
+  if (spec.kind === 'window') {
+    const spans = parseWindow(value) ?? [];
+    return spans.length === 0
+      ? 'always open'
+      : spans.map(sp => `${sp.days.join(' ')} ${sp.start} UTC for ${sp.duration}`).join('; ');
+  }
   return spec.unit ? `${value} ${spec.unit}` : value;
 }
 
 /** shortValue is valueText without the unit, for where the unit stands next to it anyway. */
 export function shortValue(spec: FieldSpec, value: string): string {
-  return spec.kind === 'switch' || isPolicyMap(spec) ? valueText(spec, value) : value;
+  return spec.kind === 'switch' || spec.kind === 'window' || isPolicyMap(spec) ? valueText(spec, value) : value;
+}
+
+/** HOST_GROUP_NAME is a valid host group name (identity.ValidateName). */
+const HOST_GROUP_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
+
+/** groupNameProblem says what is wrong with a new host group's name, or null. */
+export function groupNameProblem(name: string, existing: readonly string[]): string | null {
+  if (!HOST_GROUP_NAME.test(name))
+    return 'must start with a letter or digit, then letters, digits, dot, dash or underscore, at most 253';
+  return existing.includes(name) ? 'is a group already' : null;
+}
+
+/** WEEKDAYS are the days of a window span, in the order they are shown and sent. */
+export const WEEKDAYS: readonly Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+/** Bounds of a grant window (fleet.MaxWindowSpans, MinWindowDuration, MaxWindowDuration). */
+export const MAX_WINDOW_SPANS = 32;
+const MIN_SPAN_MS = 15 * 60_000;
+const MAX_SPAN_MS = 24 * 3_600_000;
+
+/** parseWindow reads the form text of a grant window as typed; undefined when it is not an object with a list of spans. */
+export function parseWindow(text: string): WindowSpan[] | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
+  const spans = (v as { spans?: unknown }).spans ?? [];
+  if (!Array.isArray(spans)) return undefined;
+  const ok = spans.every((sp: unknown) => {
+    if (typeof sp !== 'object' || sp === null) return false;
+    const { days, start, duration } = sp as Record<string, unknown>;
+    return (
+      Array.isArray(days) &&
+      days.every(d => typeof d === 'string') &&
+      typeof start === 'string' &&
+      typeof duration === 'string'
+    );
+  });
+  return ok ? (spans as WindowSpan[]) : undefined;
+}
+
+/** windowText is the form text of a grant window: the object, without spans when there are none. */
+export function windowText(spans: readonly WindowSpan[]): string {
+  return JSON.stringify(spans.length === 0 ? {} : { spans });
+}
+
+/** normalizeWindow puts the days in week order and the durations in their short form. */
+function normalizeWindow(spans: readonly WindowSpan[]): WindowSpan[] {
+  return spans.map(sp => ({
+    days: [...sp.days].sort((a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b)),
+    start: sp.start.trim(),
+    duration: normalizeGoDuration(sp.duration.trim()),
+  }));
+}
+
+/** SpanProblem is what is wrong with one span, and the part it is about. */
+export interface SpanProblem {
+  part: 'days' | 'start' | 'duration';
+  message: string;
+}
+
+/** spanProblem mirrors fleet.GrantWindow.Validate for one span. */
+export function spanProblem(span: WindowSpan): SpanProblem | null {
+  if (span.days.length === 0) return { part: 'days', message: 'needs at least one day' };
+  if (span.days.some((d, i) => !WEEKDAYS.includes(d) || span.days.indexOf(d) !== i))
+    return { part: 'days', message: 'lists a day that is not mon to sun, or one twice' };
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(span.start.trim()))
+    return { part: 'start', message: 'start must be HH:MM, like 02:30' };
+  const ms = parseGoDuration(span.duration);
+  if (ms === null || ms < MIN_SPAN_MS || ms > MAX_SPAN_MS)
+    return { part: 'duration', message: 'duration must be between 15m and 24h' };
+  return null;
 }
 
 /** policiesText is the form text of a policy per name: the JSON object, sorted by name. */
@@ -143,14 +240,14 @@ export function parsePolicies(text: string): Record<string, Policy> | undefined 
 }
 
 /**
- * errorField finds the setting a validation error of the controller is about:
- * its messages start with the setting's name ("minPeers must be at least 1"),
- * other settings may follow.
+ * errorField finds the setting of fields a validation error of the controller
+ * is about: its messages start with the setting's name ("minPeers must be at
+ * least 1"), other settings may follow.
  */
-export function errorField(message: string): SettingKey | undefined {
+export function errorField(message: string, fields: readonly FieldSpec[] = FIELDS): SettingKey | undefined {
   const text = message.toLowerCase();
   let best: { key: SettingKey; at: number } | undefined;
-  for (const f of FIELDS) {
+  for (const f of fields) {
     const at = text.search(new RegExp(`(^|[^a-z])${f.key.toLowerCase()}([^a-z]|$)`));
     if (at >= 0 && (!best || at < best.at)) best = { key: f.key, at };
   }
@@ -160,11 +257,24 @@ export function errorField(message: string): SettingKey | undefined {
 /** SettingsForm holds every field as the text (or switch state) shown in its input. */
 export type SettingsForm = Record<SettingKey, string>;
 
+/**
+ * LayerForm is a form that may leave settings out: a host group's, where a
+ * setting it does not hold inherits the global value (its base).
+ */
+export type LayerForm = Partial<SettingsForm>;
+
+/** SettingsPatch is a PUT body: the settings it names; null gives a host group's setting back to the global value. */
+export type SettingsPatch = { [K in SettingKey]?: Settings[K] | null };
+
 /** displayValue renders one setting the way its input shows it. */
 export function displayValue(settings: Settings, key: SettingKey): string {
   const v = settings[key];
   if (typeof v === 'boolean') return v ? 'true' : 'false';
   if (key === 'policyClients') return teamPoliciesText(v as TeamPolicies);
+  if (key === 'grantWindow') {
+    const spans = parseWindow(JSON.stringify(v));
+    return spans ? windowText(normalizeWindow(spans)) : JSON.stringify(v);
+  }
   if (typeof v === 'object') return policiesText(v as Record<string, Policy>);
   if (typeof v === 'number') return String(v);
   const spec = FIELDS.find(f => f.key === key);
@@ -175,6 +285,14 @@ export function displayValue(settings: Settings, key: SettingKey): string {
 export function toForm(settings: Settings): SettingsForm {
   const form = {} as SettingsForm;
   for (const f of FIELDS) form[f.key] = displayValue(settings, f.key);
+  return form;
+}
+
+/** toLayerForm turns a host group's settings into form values: only those it sets. */
+export function toLayerForm(layer: HostGroupSettings): LayerForm {
+  const set = layer as Partial<Settings>;
+  const form: LayerForm = {};
+  for (const f of LAYER_FIELDS) if (set[f.key] !== undefined) form[f.key] = displayValue(set as Settings, f.key);
   return form;
 }
 
@@ -221,26 +339,46 @@ export function validateField(spec: FieldSpec, raw: string): string | null {
     }
     case 'teams':
       return parseTeamPolicies(text) ? null : 'must be an object of kind to an object of team to auto or manual';
+    case 'window': {
+      const spans = parseWindow(text);
+      if (!spans) return 'must be an object with a list of spans';
+      if (spans.length > MAX_WINDOW_SPANS) return `must have at most ${MAX_WINDOW_SPANS} spans`;
+      for (const [i, sp] of spans.entries()) {
+        const problem = spanProblem(sp);
+        if (problem) return `span ${i + 1} ${problem.message}`;
+      }
+      return null;
+    }
   }
 }
 
 type FormErrors = Partial<Record<SettingKey, string>>;
 
-/** validateForm returns the problems of every field, keyed by setting; baselineGrace also against its neighbours. */
-export function validateForm(form: SettingsForm): FormErrors {
+/**
+ * validateForm returns the problems of every field, keyed by setting;
+ * baselineGrace also against its neighbours. With a base, the form is a
+ * layer over it: only the settings the layer holds are checked, and a
+ * neighbour of baselineGrace it holds takes the problem.
+ */
+export function validateForm(form: LayerForm, base?: SettingsForm): FormErrors {
+  const full = { ...base, ...form } as SettingsForm;
+  const fields = base ? LAYER_FIELDS.filter(f => form[f.key] !== undefined) : FIELDS;
   const errors: FormErrors = {};
-  for (const f of FIELDS) {
-    const err = validateField(f, form[f.key]);
+  for (const f of fields) {
+    const err = validateField(f, full[f.key]);
     if (err) errors[f.key] = err;
   }
 
-  const grace = parseGoDuration(form.baselineGrace);
-  const stable = parseGoDuration(form.readyStableFor);
-  const timeout = parseGoDuration(form.readinessTimeout);
-  if (!errors.baselineGrace && grace !== null && stable !== null && timeout !== null) {
-    if (grace < stable || grace > timeout)
-      errors.baselineGrace = 'must be between Ready stable for and Readiness timeout';
-  }
+  const grace = parseGoDuration(full.baselineGrace);
+  const stable = parseGoDuration(full.readyStableFor);
+  const timeout = parseGoDuration(full.readinessTimeout);
+  if (grace === null || stable === null || timeout === null || (grace >= stable && grace <= timeout)) return errors;
+  const problem: [SettingKey, string] = !base
+    ? ['baselineGrace', 'must be between Ready stable for and Readiness timeout']
+    : grace < stable
+      ? ['readyStableFor', `must be at most Baseline grace (${full.baselineGrace})`]
+      : ['readinessTimeout', `must be at least Baseline grace (${full.baselineGrace})`];
+  if (fields.some(f => f.key === problem[0])) errors[problem[0]] ??= problem[1];
 
   return errors;
 }
@@ -248,6 +386,7 @@ export function validateForm(form: SettingsForm): FormErrors {
 /** fromForm builds the PUT body from a valid form. Call validateForm first. */
 export function fromForm(form: SettingsForm): Settings {
   const duration = (key: SettingKey) => formatGoDuration(parseGoDuration(form[key]) ?? 0);
+  const spans = normalizeWindow(parseWindow(form.grantWindow) ?? []);
 
   return {
     maxUnavailablePercent: Number(form.maxUnavailablePercent),
@@ -269,22 +408,28 @@ export function fromForm(form: SettingsForm): Settings {
     pauseAfterCanaryImage: form.pauseAfterCanaryImage === 'true',
     pauseAfterCanaryPackages: form.pauseAfterCanaryPackages === 'true',
     pauseAfterCanaryReboot: form.pauseAfterCanaryReboot === 'true',
+    canary: form.canary === 'true',
     readyPeerShare: Number(form.readyPeerShare),
     lookupInterval: duration('lookupInterval'),
     paused: form.paused === 'true',
     actionPolicies: parsePolicies(form.actionPolicies) ?? {},
     policyKinds: parsePolicies(form.policyKinds) ?? {},
     policyClients: JSON.parse(teamPoliciesText(parseTeamPolicies(form.policyClients) ?? {})) as TeamPolicies,
+    grantWindow: spans.length === 0 ? {} : { spans },
   };
 }
 
-/** sameValue compares an input with a stored value: numerically, as durations, or as text. */
-export function sameValue(spec: FieldSpec, a: string, b: string): boolean {
+/**
+ * sameValue compares an input with a stored value: numerically, as durations,
+ * or as text. In a layer an action's manual is its own value, not the absence
+ * of one.
+ */
+export function sameValue(spec: FieldSpec, a: string, b: string, layer = false): boolean {
   const x = a.trim();
   const y = b.trim();
   if (x === y) return true;
 
-  if (spec.kind === 'actions') {
+  if (spec.kind === 'actions' && !layer) {
     const px = parsePolicies(x);
     const py = parsePolicies(y);
     return px !== undefined && py !== undefined && autoActions(px).join() === autoActions(py).join();
@@ -294,10 +439,15 @@ export function sameValue(spec: FieldSpec, a: string, b: string): boolean {
     const py = parseTeamPolicies(y);
     return px !== undefined && py !== undefined && teamPoliciesText(px) === teamPoliciesText(py);
   }
-  if (spec.kind === 'kinds') {
+  if (spec.kind === 'kinds' || spec.kind === 'actions') {
     const px = parsePolicies(x);
     const py = parsePolicies(y);
     return px !== undefined && py !== undefined && policiesText(px) === policiesText(py);
+  }
+  if (spec.kind === 'window') {
+    const px = parseWindow(x);
+    const py = parseWindow(y);
+    return px !== undefined && py !== undefined && windowText(normalizeWindow(px)) === windowText(normalizeWindow(py));
   }
 
   if (spec.kind === 'duration') {
@@ -310,13 +460,24 @@ export function sameValue(spec: FieldSpec, a: string, b: string): boolean {
   return false;
 }
 
-/** changedSettings is the PUT body of a valid form: the settings whose input differs from the stored ones, and no others. */
-export function changedSettings(form: SettingsForm, stored: Settings): Partial<Settings> {
-  const all = fromForm(form);
-  return Object.fromEntries(dirtyKeys(form, stored).map(key => [key, all[key]]));
+/**
+ * changedSettings is the PUT body of a valid form: the settings whose input
+ * differs from the stored ones, and no others. With a base (a layer) a
+ * setting the form no longer holds is null.
+ */
+export function changedSettings(form: LayerForm, stored: LayerForm, base?: SettingsForm): SettingsPatch {
+  const all = fromForm({ ...base, ...form } as SettingsForm);
+  return Object.fromEntries(
+    dirtyKeys(form, stored, base !== undefined).map(key => [key, form[key] === undefined ? null : all[key]])
+  );
 }
 
-/** dirtyKeys lists the fields whose input differs from the stored settings. */
-export function dirtyKeys(form: SettingsForm, stored: Settings): SettingKey[] {
-  return FIELDS.filter(f => !sameValue(f, form[f.key], displayValue(stored, f.key))).map(f => f.key);
+/** dirtyKeys lists the fields whose input differs from the stored ones; in a layer also those set or cleared. */
+export function dirtyKeys(form: LayerForm, stored: LayerForm, layer = false): SettingKey[] {
+  return (layer ? LAYER_FIELDS : FIELDS)
+    .filter(f => {
+      const [a, b] = [form[f.key], stored[f.key]];
+      return a === undefined || b === undefined ? a !== b : !sameValue(f, a, b, layer);
+    })
+    .map(f => f.key);
 }

@@ -7,7 +7,8 @@
 #      flag. One lease serves both: the managed container is stopped, the
 #      package upgraded, the host rebooted. After the boot the agent finds
 #      the lease in its state file and finishes it; the controller releases
-#      the slot.
+#      the slot. host-1 has drain and restore hooks: the drain runs before
+#      the reboot, the restore after it.
 #   2. A staggered reboot of the whole fleet from the API: both hosts
 #      reboot, one after the other, never together.
 #   3. A local hold (upgradoor hold) keeps a host out of a fleet reboot, and the
@@ -121,6 +122,8 @@ settingDefaults:
   policyReboot: auto
   policyPackages: auto
   hostStaleAfter: 45s
+  # The hosts have no node probe: readiness is this wait alone.
+  readyStableFor: 10s
   leaseTtl: 5m
   paused: true
 EOF
@@ -170,6 +173,23 @@ verify:
   window: 5s
   timeout: 1m
 EOF
+    if [ "$h" = host-1 ]; then
+        cat >>"$dir/agent.yaml" <<'EOF'
+hooks:
+  drain:
+    command: [/usr/local/bin/test-hook, drain]
+    timeout: 30s
+  restore:
+    command: [/usr/local/bin/test-hook, restore]
+    timeout: 30s
+EOF
+    fi
+
+    # Notes each run with the boot it ran in; the root filesystem survives reboots.
+    cat >"$dir/test-hook" <<'EOF'
+#!/bin/sh
+echo "$1 $(cat /proc/sys/kernel/random/boot_id)" >>/var/lib/test-hooks.log
+EOF
 
     cat >"$dir/upgradoor-agent.service" <<'EOF'
 [Unit]
@@ -193,7 +213,9 @@ EOF
     sysbox_copy "$name" "$dir/host.key" /etc/upgradoor/host.key
     sysbox_copy "$name" "$dir/host.crt" /etc/upgradoor/host.crt
     sysbox_copy "$name" "$dir/upgradoor-agent.service" /etc/systemd/system/upgradoor-agent.service
+    sysbox_copy "$name" "$dir/test-hook" /usr/local/bin/test-hook
     sysbox_exec "$name" chmod 600 /etc/upgradoor/host.key
+    sysbox_exec "$name" chmod 755 /usr/local/bin/test-hook
     sysbox_exec "$name" systemctl enable --now upgradoor-agent >/dev/null 2>&1
 done
 unset UPGRADOOR_SEED
@@ -271,6 +293,12 @@ sysbox_exec "$h1" test ! -e /var/run/reboot-required || die "reboot-required fla
 journal=$(sysbox_exec "$h1" journalctl -u upgradoor-agent --no-pager)
 grep -qiE 'draining|stopp' <<<"$journal" || die "agent journal shows no drain before the reboot"
 pass "package upgraded, flag gone, container back"
+
+# The drain ran once before the reboot, the restore once after it.
+hooks_log=$(sysbox_exec "$h1" cat /var/lib/test-hooks.log)
+[ "$hooks_log" = "drain $boot_id"$'\n'"restore $(sysbox_boot_id "$h1")" ] ||
+    die "hook runs are not one drain before the reboot and one restore after it: $hooks_log"
+pass "drain hook before the reboot, restore hook after it"
 
 wait_until "packages and reboot rollouts completed" 60 \
     jq_true /api/v1/rollouts '(.open | length) == 0 and ([.recent[] | select(.state == "completed") | .kind] | sort) == ["packages", "reboot"]'

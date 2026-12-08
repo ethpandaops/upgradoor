@@ -2,13 +2,13 @@
 // (api.HostUsage), the fleet summary of the host table, and the filter words
 // that narrow the table to the busy hosts.
 
-import type { HostListing, HostUsage, Resources } from '../api/types';
+import type { DiskStats, DiskUsage, HostListing, HostUsage, Resources } from '../api/types';
 
-export type UsageMetric = 'cpu' | 'memory';
+export type UsageMetric = 'cpu' | 'memory' | 'disk';
 
-export const USAGE_METRICS: readonly UsageMetric[] = ['cpu', 'memory'];
+export const USAGE_METRICS: readonly UsageMetric[] = ['cpu', 'memory', 'disk'];
 
-export const USAGE_LABEL: Record<UsageMetric, string> = { cpu: 'CPU', memory: 'Memory' };
+export const USAGE_LABEL: Record<UsageMetric, string> = { cpu: 'CPU', memory: 'Memory', disk: 'Disk' };
 
 /** A share from WARN_AT on is shown amber, from CRITICAL_AT on red. */
 export const WARN_AT = 80;
@@ -26,6 +26,20 @@ export function memoryPercent(m: Resources['memory']): number | undefined {
   return ((m.total - Math.min(m.available, m.total)) / m.total) * 100;
 }
 
+/** diskPercent is df's Use%: used against used plus available, rounded up (protocol.DiskStats.UsedPercent). */
+export function diskPercent(d: DiskStats): number | undefined {
+  const whole = d.used + d.available;
+  if (whole <= 0) return undefined;
+  return Math.ceil((d.used / whole) * 100);
+}
+
+/** fullestDisk is the filesystem with the highest Use%, the first of equals. */
+export function fullestDisk(u: HostUsage | undefined): DiskUsage | undefined {
+  let out: DiskUsage | undefined;
+  for (const d of u?.disks ?? []) if (!out || d.used > out.used) out = d;
+  return out;
+}
+
 /** hostUsage is the brief of a host's resource use, as the controller makes it (views.NewHostUsage). */
 export function hostUsage(r: Resources | undefined): HostUsage | undefined {
   if (!r) return undefined;
@@ -33,6 +47,12 @@ export function hostUsage(r: Resources | undefined): HostUsage | undefined {
   if (r.cpu.busy !== undefined) out.cpu = Math.round(r.cpu.busy);
   const mem = memoryPercent(r.memory);
   if (mem !== undefined) out.memory = Math.round(mem);
+  for (const d of r.disks ?? []) {
+    const used = diskPercent(d);
+    if (used === undefined) continue;
+    (out.disks ??= []).push({ mount: d.mount, used });
+    if (out.disk === undefined || used > out.disk) out.disk = used;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -44,7 +64,8 @@ export function usageValue(u: HostUsage | undefined, metric: UsageMetric): numbe
 export interface FleetMetric {
   known: number;
   average?: number;
-  worst?: { host: string; value: number };
+  /** detail names what of the host it is: the fullest filesystem's mount point for disk. */
+  worst?: { host: string; value: number; detail?: string };
   /** Hosts at WARN_AT or more (critical ones included), and at CRITICAL_AT or more. */
   warning: number;
   critical: number;
@@ -64,7 +85,10 @@ export function fleetUsage(hosts: readonly Pick<HostListing, 'name' | 'usage'>[]
       sum += v;
       if (v >= WARN_AT) m.warning++;
       if (v >= CRITICAL_AT) m.critical++;
-      if (!m.worst || v > m.worst.value) m.worst = { host: h.name, value: v };
+      if (!m.worst || v > m.worst.value) {
+        const detail = metric === 'disk' ? fullestDisk(h.usage)?.mount : undefined;
+        m.worst = { host: h.name, value: v, ...(detail === undefined ? {} : { detail }) };
+      }
     }
 
     if (m.known > 0) m.average = sum / m.known;
@@ -74,7 +98,7 @@ export function fleetUsage(hosts: readonly Pick<HostListing, 'name' | 'usage'>[]
   return out;
 }
 
-const USAGE_WORD = /^(cpu|memory)>=(\d+)$/;
+const USAGE_WORD = /^(cpu|memory|disk)>=(\d+)$/;
 
 /** usageWord is the filter word that keeps the hosts with metric at threshold or more. */
 export function usageWord(metric: UsageMetric, threshold: number): string {

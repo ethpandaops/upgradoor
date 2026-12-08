@@ -1987,3 +1987,105 @@ func TestManualRollRecordsItsTeam(t *testing.T) {
 	assert.Empty(t, r.Team, "containers of two teams")
 	assert.Empty(t, r.ContainerKind)
 }
+
+// A person lets a rollout pass its host group's closed grant window: the
+// flag is stored and audited, and the host that waited is granted.
+func TestIgnoreWindowAction(t *testing.T) {
+	h := newHarness(t)
+	opens := h.now.Add(time.Hour).UTC()
+	h.store.hostGroups = map[string]fleet.HostGroupSettings{"bench": {GrantWindow: &fleet.GrantWindow{
+		Spans: []fleet.WindowSpan{{
+			Days:  []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"},
+			Start: opens.Format("15:04"), Duration: fleet.Duration(time.Hour),
+		}},
+	}}}
+	h.addHost("x", 0, packagesNeed("2.0"))
+	h.inGroup("bench", "x")
+	h.tick()
+	require.Empty(t, h.leased())
+	require.Equal(t, WaitWindow, h.svc.Plan().Queue[0].Wait)
+
+	id := h.openRollouts()[0].ID
+	_, err := h.svc.IgnoreWindow(h.ctx, "alice", ScopeRequest{Rollout: id, Reason: "urgent"})
+	require.NoError(t, err)
+	assert.True(t, h.rollout(id).IgnoreWindow)
+	assert.Equal(t, map[string]any{
+		keyBefore: map[string]any{keyIgnoreWindow: false},
+		keyAfter:  map[string]any{keyIgnoreWindow: true},
+		keyReason: "urgent",
+	}, h.store.lastAuditOf("action.ignore-window").Detail)
+
+	h.tick()
+	assert.Equal(t, []string{"x"}, h.leased())
+}
+
+// A person-started rollout is of one host group: a selection of hosts of
+// several is refused, a busy host is refused unless the request forces.
+func TestManualSelectionOfOneHostGroup(t *testing.T) {
+	h := newHarness(t)
+	h.addHost("d", 0)
+	h.addHost("b1", 0)
+	h.addHost("b2", 0)
+	h.inGroup("bench", "b1", "b2")
+	h.sync("b2", func(st *protocol.SyncRequest) {
+		st.Busy = []protocol.BusyState{{Name: "job", Busy: true, Reason: "running", Scope: protocol.BusyScopeHost}}
+	})
+
+	_, err := h.svc.Reboot(h.ctx, "alice", RebootRequest{All: true})
+	require.ErrorIs(t, err, ErrInvalidAction)
+	assert.Contains(t, err.Error(), "hosts of several groups selected: bench, default")
+
+	res, err := h.svc.Reboot(h.ctx, "alice", RebootRequest{Hosts: []string{"b1", "b2"}, IgnoreWindow: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"b1"}, res.Hosts)
+	assert.Equal(t, map[string]string{"b2": "busy: job: running"}, res.Rejected)
+
+	r := h.rollout(res.Rollout)
+	assert.Equal(t, "bench", r.HostGroup)
+	assert.Equal(t, prefixManual+r.ID, r.Key)
+	assert.True(t, r.IgnoreWindow)
+	assert.Equal(t, true, h.store.lastAuditOf("action.reboot").Detail[keyIgnoreWindow])
+
+	res, err = h.svc.Reboot(h.ctx, "alice", RebootRequest{Hosts: []string{"b2"}, Staggered: true, Force: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"b2"}, res.Hosts)
+}
+
+// At a closed gate Resume approves only a rollout of a host group bound to
+// the network: the gate does not hold the others back.
+func TestResumeAtAClosedGateOfAnUnboundHostGroup(t *testing.T) {
+	h := newHarness(t)
+	h.svc.opts.NetworkBinds = func(hostGroup string) bool { return hostGroup == "" }
+	h.svc.opts.Defaults.PolicyPackages = fleet.PolicyManual
+	h.addHost("d", 0, packagesNeed("2.0"))
+	h.addHost("c", 0, packagesNeed("2.0"))
+	h.inGroup("ci", "c")
+	h.health.FinalityLagEpochs = 5
+	h.tick()
+
+	for _, r := range h.openRollouts() {
+		res, err := h.svc.Resume(h.ctx, "alice", ScopeRequest{Rollout: r.ID})
+		require.NoError(t, err)
+		assert.Equal(t, "rollout approved", res.Message, "the manual policy")
+	}
+
+	h.svc.opts.Defaults.PolicyPackages = fleet.PolicyAuto
+	h.addHost("d2", 0, packagesNeed("3.0"))
+	h.addHost("c2", 0, packagesNeed("3.0"))
+	h.inGroup("ci", "c2")
+	h.tick()
+
+	approved := map[string]bool{}
+
+	for _, r := range h.openRollouts() {
+		if r.Approved {
+			continue
+		}
+
+		res, err := h.svc.Resume(h.ctx, "alice", ScopeRequest{Rollout: r.ID})
+		require.NoError(t, err)
+		approved[r.HostGroup] = res.Message == "rollout approved"
+	}
+
+	assert.Equal(t, map[string]bool{"": true, "ci": false}, approved)
+}

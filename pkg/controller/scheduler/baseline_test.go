@@ -96,6 +96,8 @@ func TestReadinessRoot(t *testing.T) {
 	for name, tt := range map[string]struct {
 		node       func(n *protocol.NodeHealth)
 		live       uint64
+		checks     []protocol.CheckResult
+		unbound    bool
 		root       protocol.ContainerKind
 		unready    string
 		probedKind protocol.ContainerKind
@@ -113,14 +115,25 @@ func TestReadinessRoot(t *testing.T) {
 		},
 		"validators":   {node: func(*protocol.NodeHealth) {}, live: 4, root: "vc", unready: "validators: 4 of 10 attesting"},
 		"a few misses": {node: func(*protocol.NodeHealth) {}, live: 5},
+		"check": {
+			node: func(*protocol.NodeHealth) {}, live: 4,
+			checks:  []protocol.CheckResult{{Name: "a", Healthy: true}, {Name: "b", Error: "down"}},
+			unready: "check b",
+		},
+		"unbound group without attestations": {node: func(*protocol.NodeHealth) {}, live: 0, unbound: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newWorldBuilder(t)
 			node := healthyNode()
 			tt.node(&node)
 			b.host("h", 10).Status.Node = node
+			b.get("h").Status.Checks = tt.checks
 			b.liveOverride["h"] = tt.live
 			b.fillLiveness()
+
+			if tt.unbound {
+				b.w.NetworkBinds = func(string) bool { return false }
+			}
 
 			p := newPass(b.w)
 			assert.Equal(t, tt.root, p.hosts["h"].root)
@@ -210,6 +223,22 @@ func TestCompareBaseline(t *testing.T) {
 		assert.Empty(t, pending, "below the fleet before")
 	})
 
+	t.Run("checks", func(t *testing.T) {
+		p, l := compareWorld(t, 0, stuckNode(), stuckNode())
+		l.Baseline.FailingChecks = []string{"snapshot"}
+		p.hosts["h"].h.Status.Checks = []protocol.CheckResult{{Name: "snapshot", Error: "behind"}}
+
+		worse, pending := p.compareBaseline(l, p.hosts["h"], noPeers)
+		assert.Empty(t, worse, "failing before")
+		assert.Empty(t, pending)
+
+		p.hosts["h"].h.Status.Checks = append(p.hosts["h"].h.Status.Checks,
+			protocol.CheckResult{Name: "sync", Error: "stalled"})
+
+		worse, _ = p.compareBaseline(l, p.hosts["h"], noPeers)
+		assert.Equal(t, "check sync, healthy before", worse)
+	})
+
 	t.Run("validators", func(t *testing.T) {
 		p, l := compareWorld(t, 10, stuckNode(), stuckNode())
 		p.w.Attested = nil
@@ -265,6 +294,25 @@ func TestNoWorseRelease(t *testing.T) {
 	old := packagesNeed("1.5")
 	assert.Equal(t, map[string]string{needGroup(&old): "broke-s"}, b.get("s").Broken)
 	assert.Equal(t, &charged, b.get("s").Unproven, "the charge stays")
+}
+
+// A check that failed before the lease and still does is no worse.
+func TestNoWorseWithACheckFailingBefore(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.host("s", 0).Status.Node = healthyNode()
+	b.get("s").Status.Checks = []protocol.CheckResult{{Name: "snapshot", Error: "behind"}}
+	b.wantsKind("s", protocol.KindCL, imgLighthouse, digestA)
+
+	b.step()
+	require.NotNil(t, b.lease("s"))
+	require.Equal(t, "check snapshot", b.lease("s").Baseline.Unready)
+	require.Equal(t, []string{"snapshot"}, b.lease("s").Baseline.FailingChecks)
+
+	b.verifyFor("s", 17*time.Minute)
+
+	ended := b.lastLease("s")
+	assert.Equal(t, fleet.LeaseReleased, ended.State)
+	assert.Equal(t, fleet.OutcomeNoWorse, ended.Outcome)
 }
 
 func TestNoWorseReleaseSetsNoCharge(t *testing.T) {

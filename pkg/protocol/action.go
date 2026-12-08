@@ -27,10 +27,15 @@ const (
 	// ConditionSecurityUpdates holds while the package inventory has pending
 	// security updates outside the blocked set.
 	ConditionSecurityUpdates ActionCondition = "securityUpdates"
+	// ConditionUpdates holds while the package inventory has pending updates
+	// outside the blocked set.
+	ConditionUpdates ActionCondition = "updates"
 )
 
 // Valid reports whether the condition is a known one.
-func (c ActionCondition) Valid() bool { return c == ConditionSecurityUpdates }
+func (c ActionCondition) Valid() bool {
+	return c == ConditionSecurityUpdates || c == ConditionUpdates
+}
 
 // Bounds of the action reports.
 const (

@@ -11,7 +11,7 @@ import {
   describeRoll,
   type Timing,
 } from '../lib/actionRequests';
-import { plural } from '../lib/format';
+import { absoluteTime, plural } from '../lib/format';
 import type { CallContext } from '../lib/permissions';
 import { ActionShell, Choice, Field } from './ActionShell';
 import { ClientOverrideDialog, type ClientOverrideIntent } from './ClientOverrideDialog';
@@ -21,6 +21,7 @@ import { useLive } from './Live';
 import { DURATIONS, OverrideDialog, durationMs, type Duration } from './Overrides';
 import { usePermissions } from './Permissions';
 import { Segmented, cx } from './primitives';
+import { useTargetGroups } from './targetGroups';
 
 /** EndChoice is when what a call sets ends: when a person lifts it, or after a duration. */
 type EndChoice = 'never' | Duration;
@@ -160,6 +161,14 @@ function PlainActionDialog({
   const gateReasons = gate && !gate.ok ? list(gate.reasons) : undefined;
   const [despiteGate, setDespiteGate] = useState(false);
   const ignoreGate = gateReasons !== undefined && despiteGate;
+  // Offered only while the hosts' group has its grant window closed; sent only then.
+  const groups = useTargetGroups(
+    intent.kind === 'call' ? [] : intent.hosts,
+    intent.kind !== 'call' && intent.all,
+    intent.kind !== 'call'
+  );
+  const [despiteWindow, setDespiteWindow] = useState(false);
+  const ignoreWindow = groups.closed !== undefined && despiteWindow;
   // A login that may roll only some of the containers starts with those.
   const [containers, setContainers] = useState<readonly string[]>(() => permissions.ownContainers(intent));
   const [reason, setReason] = useState('');
@@ -180,6 +189,7 @@ function PlainActionDialog({
             force,
             ignoreBudget,
             ignoreGate,
+            ignoreWindow,
             reason,
           }),
         };
@@ -193,6 +203,7 @@ function PlainActionDialog({
             force,
             ignoreBudget,
             ignoreGate,
+            ignoreWindow,
             reason,
           }),
         };
@@ -202,7 +213,7 @@ function PlainActionDialog({
           ends === 'never' ? undefined : new Date(Date.now() + durationMs(ends)).toISOString()
         );
     }
-  }, [intent, containers, timing, force, ignoreBudget, ignoreGate, reason, ends]);
+  }, [intent, containers, timing, force, ignoreBudget, ignoreGate, ignoreWindow, reason, ends]);
 
   const description = useMemo<string[]>(() => {
     const opts = {
@@ -212,6 +223,7 @@ function PlainActionDialog({
       force,
       ignoreBudget,
       ignoreGate,
+      ignoreWindow,
       reason,
     };
     switch (intent.kind) {
@@ -222,7 +234,7 @@ function PlainActionDialog({
       case 'call':
         return describeCall(call);
     }
-  }, [intent, call, containers, timing, force, ignoreBudget, ignoreGate, reason]);
+  }, [intent, call, containers, timing, force, ignoreBudget, ignoreGate, ignoreWindow, reason]);
 
   const disruptive = intent.kind !== 'call';
   const danger = disruptive ? ignoreBudget : intent.danger === true;
@@ -234,9 +246,16 @@ function PlainActionDialog({
     intent.containerChoices.length > 1 &&
     containers.length === 0 &&
     !permissions.rollChoices(intent).whole;
-  const verdict = pickOne
-    ? { allowed: false, reason: 'tick at least one container your teams own', by: '' }
-    : permissions.can(call, intent.kind === 'call' ? intent : undefined);
+  const verdict =
+    groups.several.length > 0
+      ? {
+          allowed: false,
+          reason: `the hosts are in several host groups (${groups.several.join(', ')}); select hosts of one group`,
+          by: '',
+        }
+      : pickOne
+        ? { allowed: false, reason: 'tick at least one container your teams own', by: '' }
+        : permissions.can(call, intent.kind === 'call' ? intent : undefined);
 
   const submit = async () => {
     setBusy(true);
@@ -370,6 +389,26 @@ function PlainActionDialog({
             }}
             label="Roll despite network state"
             hint={`The network gate is closed: ${gateReasons.join('; ') || 'no reason given'}. Pass it anyway; budget, host limit and canary still apply. Audited.`}
+          />
+        </div>
+      )}
+      {disruptive && groups.closed !== undefined && (
+        <div
+          className={cx(
+            'rounded-sm border px-2 py-1.5',
+            ignoreWindow ? 'border-warning bg-warning-subtle' : 'border-border'
+          )}
+        >
+          <Choice
+            type="checkbox"
+            checked={ignoreWindow}
+            onChange={() => {
+              setDespiteWindow(v => !v);
+            }}
+            label="Roll outside the grant window"
+            hint={`The grant window of the group ${groups.closed.group} is closed${
+              groups.closed.next ? `; it opens ${absoluteTime(groups.closed.next)}` : ''
+            }. Pass it anyway; budget, gate and canary still apply. Audited.`}
           />
         </div>
       )}

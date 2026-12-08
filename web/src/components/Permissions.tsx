@@ -209,9 +209,10 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
       service,
       hasFeature: feature => auth.hasFeature(service, feature),
       teams: state.teams,
+      noTeams: !config.modules.teams,
     }),
     // A new state is a new login: the features are read from the auth client.
-    [auth, service, state]
+    [auth, service, state, config.modules.teams]
   );
 
   const owned = canViewPrivate(state) && needsOwnership(login);

@@ -18,8 +18,9 @@ func newRunCmd(log *logrus.Logger) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Run the per-devnet controller",
-		Long: "Run the per-devnet controller with the configuration of --config, a YAML file.\n" +
+		Short: "Run the controller of one fleet",
+		Long: "Run the controller of one fleet (fleet.name) with the configuration of --config, a\n" +
+			"YAML file. The Ethereum network (network.beaconEndpoints) is optional.\n" +
 			"Without --config, or for keys the file leaves out, the defaults apply; unknown keys\n" +
 			"are errors. --set overrides one key by its dotted path, e.g.\n" +
 			"--set auth.providerUrl=https://auth.example --set settingDefaults.leaseTtl=5m;\n" +

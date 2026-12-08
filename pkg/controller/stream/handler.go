@@ -36,6 +36,8 @@ type Options struct {
 	// Access is how much of the hosts a login reads; nil reduces every login
 	// but the open one.
 	Access func(u *authz.User) views.Access
+	// Modules are the optional features the controller runs.
+	Modules views.Modules
 	// Now is the clock.
 	Now func() time.Time
 }
@@ -56,6 +58,8 @@ type Handler struct {
 }
 
 // New returns the streams over opts.
+//
+//nolint:gocritic // hugeParam: Options by value, like the other handlers of the controller.
 func New(log logrus.FieldLogger, opts Options) *Handler {
 	return &Handler{
 		log:   log,

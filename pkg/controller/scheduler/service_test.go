@@ -105,6 +105,15 @@ func (h *harness) addHost(name string, weight uint64, needs ...protocol.Need) *f
 	return host
 }
 
+// inGroup moves the hosts to the host group.
+func (h *harness) inGroup(group string, names ...string) {
+	for _, name := range names {
+		host := h.store.host(name)
+		host.Group = group
+		h.store.putHost(host)
+	}
+}
+
 // sync stores a new sync of the host; change edits the status.
 func (h *harness) sync(name string, change func(st *protocol.SyncRequest)) {
 	h.t.Helper()
@@ -1168,4 +1177,72 @@ func storedFleet(b *testing.B, n int) (svc *service, st store.Store, sync func(i
 	}
 
 	return svc, st, sync
+}
+
+// TestPatchHostGroupSettings: a patch of a host group's layer is validated
+// over the global settings, stored and audited with before and after, and
+// taken back when it cannot be audited; a patch that changes nothing writes
+// nothing. The default group has no layer. A global patch that would make a
+// layer invalid is refused.
+func TestPatchHostGroupSettings(t *testing.T) {
+	h := newHarness(t)
+	twenty := fleet.Duration(20 * time.Minute)
+	setTimeout := func(gs *fleet.HostGroupSettings) error {
+		gs.ReadinessTimeout = &twenty
+
+		return nil
+	}
+
+	require.NoError(t, h.svc.PatchHostGroupSettings(h.ctx, "alice", "ci", setTimeout))
+
+	layers, err := h.svc.HostGroupSettings(h.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]fleet.HostGroupSettings{"ci": {ReadinessTimeout: &twenty}}, layers)
+
+	entry := h.store.lastAudit()
+	assert.Equal(t, "hostgroup.settings.update", entry.Action)
+	assert.Equal(t, "hostgroup:ci", entry.Target)
+	assert.Equal(t, fleet.HostGroupSettings{}, entry.Detail[keyBefore])
+	assert.Equal(t, fleet.HostGroupSettings{ReadinessTimeout: &twenty}, entry.Detail[keyAfter])
+
+	require.NoError(t, h.svc.PatchHostGroupSettings(h.ctx, "alice", "ci", setTimeout))
+	assert.Equal(t, 1, h.audited("hostgroup.settings.update"), "no change, no entry")
+
+	t.Run("refused", func(t *testing.T) {
+		require.ErrorIs(t, h.svc.PatchHostGroupSettings(h.ctx, "alice", "", setTimeout), ErrInvalidAction)
+		require.ErrorIs(t, h.svc.PatchHostGroupSettings(h.ctx, "alice", "Not A Name", setTimeout), ErrInvalidAction)
+		require.ErrorIs(t, h.svc.PatchHostGroupSettings(h.ctx, "alice", "ci", func(*fleet.HostGroupSettings) error {
+			return assert.AnError
+		}), assert.AnError)
+
+		short := fleet.Duration(time.Second)
+		require.ErrorIs(t, h.svc.PatchHostGroupSettings(h.ctx, "alice", "ci", func(gs *fleet.HostGroupSettings) error {
+			gs.ReadinessTimeout = &short
+
+			return nil
+		}), ErrInvalidAction)
+	})
+
+	t.Run("global patch that invalidates a layer", func(t *testing.T) {
+		_, changed, err := h.svc.PatchSettings(h.ctx, "alice", func(s *fleet.Settings) error {
+			s.BaselineGrace = fleet.Duration(25 * time.Minute)
+
+			return nil
+		})
+		require.ErrorIs(t, err, ErrInvalidAction)
+		assert.Contains(t, err.Error(), "group ci: baselineGrace")
+		assert.False(t, changed)
+	})
+
+	t.Run("not audited, taken back", func(t *testing.T) {
+		h.store.failSkip, h.store.failNext = 1, 1
+
+		require.ErrorIs(t, h.svc.PatchHostGroupSettings(h.ctx, "alice", "bench", setTimeout), errWrite)
+
+		layers, err := h.svc.HostGroupSettings(h.ctx)
+		require.NoError(t, err)
+		assert.NotContains(t, layers, "bench")
+	})
+
+	assert.Equal(t, 1, h.audited("hostgroup.settings.update"))
 }

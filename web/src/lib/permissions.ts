@@ -18,7 +18,7 @@ export const FEATURE = {
   details: 'details',
   /**
    * manage: roll, reboot, hold, unhold, mark-offline, unmark-offline, skip, retry, end-lease, client-policy, the
-   * decisions on one rollout (pause, resume, ignore-gate, ignore-budget, approve-lease, abort), the image refresh, the flags force
+   * decisions on one rollout (pause, resume, ignore-gate, ignore-budget, ignore-window, approve-lease, abort), the image refresh, the flags force
    * and ignoreBudget, the selector all, a roll now, and a host action that names no feature. Twin team_manage: the
    * same on what a team of the login owns (its containers, rollouts, leases and members that only roll them, its
    * client, its own hold); never reboot, mark-offline, unmark-offline or the image refresh.
@@ -41,11 +41,13 @@ export const TEAM_PREFIX = 'team_';
 
 /**
  * hasFeature reports whether the login holds a feature, as the controller decides it (authz.Implied): granted,
- * through admin (every other feature) or through its plain form (a plain feature includes its twin).
+ * through admin (every other feature) or through its plain form (a plain feature includes its twin). Without the
+ * teams module a grant of a twin counts for nothing.
  */
-export function hasFeature(login: Pick<Login, 'hasFeature'>, feature: string): boolean {
-  if (login.hasFeature(feature) || login.hasFeature(FEATURE.admin)) return true;
-  return feature.startsWith(TEAM_PREFIX) && login.hasFeature(feature.slice(TEAM_PREFIX.length));
+export function hasFeature(login: Pick<Login, 'hasFeature' | 'noTeams'>, feature: string): boolean {
+  const granted = (f: string) => !(login.noTeams === true && f.startsWith(TEAM_PREFIX)) && login.hasFeature(f);
+  if (granted(feature) || granted(FEATURE.admin)) return true;
+  return feature.startsWith(TEAM_PREFIX) && granted(feature.slice(TEAM_PREFIX.length));
 }
 
 /** TWINNED are the action features that have a team twin. */
@@ -65,6 +67,8 @@ export interface Login {
   hasFeature: (feature: string) => boolean;
   /** teams are the token's teams. */
   teams: readonly string[];
+  /** noTeams: the controller runs without the teams module; team twins and teams allow nothing. */
+  noTeams?: boolean;
 }
 
 /** OwnedContainer is the part of a container the rule reads. */
@@ -198,6 +202,7 @@ function requirement(call: Exclude<PermissionCall, { action: 'host-action' }>): 
     case 'resume':
     case 'ignore-gate':
     case 'ignore-budget':
+    case 'ignore-window':
     case 'approve-lease':
       // Without a rollout it is the global switch.
       return call.body.rollout === ''
@@ -457,14 +462,18 @@ export function can(login: Login, call: PermissionCall, ownership: Ownership): V
   return featureVerdict(login, call, ownership);
 }
 
-/** ApprovalCall is a person's decision on one rollout: resume (which approves), ignore-gate, ignore-budget, approve-lease. */
-type ApprovalCall = Extract<PermissionCall, { action: 'resume' | 'ignore-gate' | 'ignore-budget' | 'approve-lease' }>;
+/** ApprovalCall is a person's decision on one rollout: resume (which approves), ignore-gate, ignore-budget, ignore-window, approve-lease. */
+type ApprovalCall = Extract<
+  PermissionCall,
+  { action: 'resume' | 'ignore-gate' | 'ignore-budget' | 'ignore-window' | 'approve-lease' }
+>;
 
 function isApproval(call: PermissionCall): call is ApprovalCall {
   return (
     (call.action === 'resume' ||
       call.action === 'ignore-gate' ||
       call.action === 'ignore-budget' ||
+      call.action === 'ignore-window' ||
       call.action === 'approve-lease') &&
     call.body.rollout !== ''
   );
@@ -501,7 +510,7 @@ function featureVerdict(
 
   const twin = TEAM_PREFIX + need.feature;
 
-  if (!need.team) return denied(`Needs ${feature}`);
+  if (!need.team || login.noTeams === true) return denied(`Needs ${feature}`);
 
   if (!hasFeature(login, twin)) {
     return denied(`Needs ${feature} or ${login.service}:${twin} for a team that owns ${targetWords(need.team)}`);

@@ -36,3 +36,21 @@ func TestNewAndClose(t *testing.T) {
 
 	require.NoError(t, r.Close())
 }
+
+func TestNewWithoutDocker(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	off := false
+
+	r, err := New(log, &Config{Docker: docker.Config{Enabled: &off}}, nil, nil)
+	require.NoError(t, err, "no daemon address needed")
+
+	list, err := r.Containers(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, list)
+
+	_, _, err = r.Pull(t.Context(), "nginx:latest", nil)
+	require.ErrorIs(t, err, ErrDockerDisabled)
+	require.NoError(t, r.Close())
+}

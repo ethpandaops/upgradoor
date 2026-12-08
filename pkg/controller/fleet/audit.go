@@ -14,6 +14,9 @@ const (
 	AuditSSHPrefix = "ssh:"
 	// AuditTargetSettings is the target of every change of the settings.
 	AuditTargetSettings = "settings"
+	// AuditTargetHostGroupPrefix starts the target of a change of a host
+	// group's settings: "hostgroup:<name>".
+	AuditTargetHostGroupPrefix = "hostgroup:"
 )
 
 // AuditActorKind sorts the actors of the audit trail.
@@ -68,8 +71,11 @@ const (
 	AuditTargetHost    AuditTargetKind = "host"
 	AuditTargetRollout AuditTargetKind = "rollout"
 	AuditTargetSetting AuditTargetKind = "settings"
-	AuditTargetSources AuditTargetKind = "sources"
-	AuditTargetRequest AuditTargetKind = "request"
+	// AuditTargetHostGroup is a host group's settings
+	// (AuditTargetHostGroupPrefix).
+	AuditTargetHostGroup AuditTargetKind = "hostgroup"
+	AuditTargetSources   AuditTargetKind = "sources"
+	AuditTargetRequest   AuditTargetKind = "request"
 )
 
 // AuditAction describes one action the controller records.
@@ -83,7 +89,8 @@ type AuditAction struct {
 
 // AuditActions are every action the controller records. A pause or resume
 // of the whole scheduler targets the settings; every entry with that target
-// belongs to the settings group and kind, whatever its action.
+// belongs to the settings group and kind, whatever its action. The settings
+// group also holds the changes of the host groups' settings.
 var AuditActions = []AuditAction{
 	{Action: "rollout.created", Group: AuditGroupRollouts, Target: AuditTargetRollout, Scheduler: true},
 	{Action: "rollout.paused", Group: AuditGroupRollouts, Target: AuditTargetRollout, Scheduler: true},
@@ -97,6 +104,7 @@ var AuditActions = []AuditAction{
 	{Action: "action.resume", Group: AuditGroupRollouts, Target: AuditTargetRollout},
 	{Action: "action.ignore-gate", Group: AuditGroupRollouts, Target: AuditTargetRollout},
 	{Action: "action.ignore-budget", Group: AuditGroupRollouts, Target: AuditTargetRollout},
+	{Action: "action.ignore-window", Group: AuditGroupRollouts, Target: AuditTargetRollout},
 	{Action: "action.skip", Group: AuditGroupRollouts, Target: AuditTargetRollout},
 	{Action: "action.retry", Group: AuditGroupRollouts, Target: AuditTargetRollout},
 	{Action: "action.abort", Group: AuditGroupRollouts, Target: AuditTargetRollout},
@@ -120,9 +128,11 @@ var AuditActions = []AuditAction{
 	{Action: "settings.update", Group: AuditGroupSettings, Target: AuditTargetSetting},
 	{Action: "action.client-policy", Group: AuditGroupSettings, Target: AuditTargetSetting},
 	{Action: "action.arm-deploy-window", Group: AuditGroupSettings, Target: AuditTargetSetting},
+	{Action: "hostgroup.settings.update", Group: AuditGroupSettings, Target: AuditTargetHostGroup},
 	{Action: "sources.validator-ranges.refresh", Group: AuditGroupSources, Target: AuditTargetSources},
 	{Action: "host.registered", Group: AuditGroupHosts, Target: AuditTargetHost},
 	{Action: "host.certificate-changed", Group: AuditGroupHosts, Target: AuditTargetHost},
+	{Action: "host.group-changed", Group: AuditGroupHosts, Target: AuditTargetHost},
 	{Action: "action.forget", Group: AuditGroupHosts, Target: AuditTargetHost},
 	{Action: "action.forget.failed", Group: AuditGroupHosts, Target: AuditTargetHost},
 	{Action: "auth.refused", Group: AuditGroupAccess, Target: AuditTargetRequest},

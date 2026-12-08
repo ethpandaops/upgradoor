@@ -25,6 +25,8 @@ type harnessOptions struct {
 	AuthProviderURL string
 	// Now is the clock.
 	Now func() time.Time
+	// Modules are the optional features.
+	Modules views.Modules
 }
 
 // harness is a Handler over fakes, mounted the way the server mounts it:
@@ -54,7 +56,7 @@ func newHarness(t *testing.T, mod func(*harnessOptions)) *harness {
 		clock:  controllertest.NewClock(controllertest.Epoch),
 	}
 
-	ho := harnessOptions{Now: h.clock.Now}
+	ho := harnessOptions{Now: h.clock.Now, Modules: views.Modules{Network: true, Teams: true}}
 	if mod != nil {
 		mod(&ho)
 	}
@@ -65,13 +67,13 @@ func newHarness(t *testing.T, mod func(*harnessOptions)) *harness {
 	h.views = views.New(views.Options{Store: h.store, Scheduler: h.sched, Beacon: h.beacon, Now: ho.Now})
 	h.srv = New(log, Options{
 		Store: h.store, Scheduler: h.sched, Beacon: h.beacon, Views: h.views,
-		Access: func(u *authz.User) views.Access { return h.users.Access(u) },
-		Now:    ho.Now,
+		Access:  func(u *authz.User) views.Access { return h.users.Access(u) },
+		Modules: ho.Modules, Now: ho.Now,
 	})
 	h.users = userapi.New(log, userapi.Options{
 		Network: controllertest.Network, AuthProviderURL: strings.TrimRight(ho.AuthProviderURL, "/"),
 		AuthService: "upgradoor", Store: h.store, Scheduler: h.sched, Beacon: h.beacon, Views: h.views,
-		DefaultSettings: fleet.DefaultSettings(), Notify: h.srv.Notify, Now: ho.Now,
+		DefaultSettings: fleet.DefaultSettings(), Modules: ho.Modules, Notify: h.srv.Notify, Now: ho.Now,
 	})
 
 	mux := http.NewServeMux()

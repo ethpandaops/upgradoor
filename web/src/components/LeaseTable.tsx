@@ -10,6 +10,9 @@ import { Badge, Dash, Table, Td, Th } from './primitives';
 import { PullNote } from './PullNote';
 import { LeaseOutcomeBadge, LeaseStateBadge, StepBadge, needSummary } from './status';
 
+/** HOOKS are the lease hooks in the order they run. */
+const HOOKS = ['drain', 'restore'] as const;
+
 function stepLabel(needs: readonly Need[], needId: string): string {
   const need = needs.find(n => n.id === needId);
   if (!need) return needId;
@@ -142,6 +145,10 @@ export function LeaseTable({
         {leases.map(l => {
           const needs = list(l.needs);
           const steps = list(l.operation?.steps);
+          const hooks = HOOKS.flatMap(name => {
+            const run = l.operation?.hooks?.[name];
+            return run ? [{ name, run }] : [];
+          });
           const took = secondsBetween(l.grantedAt, l.endedAt);
           const ending = l.cancelled !== undefined && ['granted', 'running', 'verifying'].includes(l.state);
 
@@ -188,7 +195,16 @@ export function LeaseTable({
                           {stepLabel(needs, n.id)}
                         </span>
                       ))}
+                  {hooks.map(({ name, run }) => (
+                    <span key={name} className="inline-flex items-center gap-1">
+                      <span className="font-mono text-muted">{name} hook</span>
+                      <RunExit run={run} />
+                    </span>
+                  ))}
                 </span>
+                {hooks.map(({ name, run }) => (
+                  <RunOutput key={name} run={run} label={`the ${name} hook on ${l.host}`} />
+                ))}
                 {steps.map(
                   s =>
                     s.action && (

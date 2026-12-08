@@ -1493,3 +1493,183 @@ func TestDeployWindowClosed(t *testing.T) {
 		})
 	}
 }
+
+// A host group has its own host limit: 20 hosts at 50% go 1 (the canary),
+// 10, 9.
+func TestHostGroupHostLimit(t *testing.T) {
+	b := newWorldBuilder(t)
+	half := 50.0
+	b.w.HostGroupSettings = map[string]fleet.HostGroupSettings{"bench": {MaxLeasedPercent: &half}}
+
+	for i := range 20 {
+		name := fmt.Sprintf("b%02d", i)
+		b.host(name, 0).Group = "bench"
+		b.wants(name, packagesNeed("2.0"))
+	}
+
+	wave := func() *Outcome {
+		for _, name := range b.leasedHosts() {
+			b.finish(name)
+		}
+
+		b.step()
+		b.advance(5 * time.Second)
+		b.step()
+		b.advance(2 * testEpoch)
+
+		return b.step()
+	}
+
+	out := b.step()
+	require.Len(t, b.leasedHosts(), 1, "the canary")
+	assert.Equal(t, 10, out.Plan.HostGroups["bench"].Budget.MaxLeasedHosts)
+	assert.Equal(t, 20, out.Plan.HostGroups["bench"].Hosts)
+
+	wave()
+	require.Len(t, b.leasedHosts(), 10)
+
+	wave()
+	require.Len(t, b.leasedHosts(), 9)
+}
+
+func TestHostGroupPause(t *testing.T) {
+	b := newWorldBuilder(t)
+	paused := true
+	b.w.HostGroupSettings = map[string]fleet.HostGroupSettings{"ci": {Paused: &paused}}
+	b.host("a", 0)
+	b.host("c", 0).Group = "ci"
+	b.wants("a", packagesNeed("2.0"))
+	b.wants("c", packagesNeed("2.0"))
+
+	out := b.step()
+
+	assert.Equal(t, []string{"a"}, b.leasedHosts())
+	assert.Equal(t, map[string]string{"c": "paused (group ci)"}, queueReasons(out.Plan))
+	assert.Equal(t, WaitPaused, out.Plan.Queue[0].Wait)
+	assert.True(t, out.Plan.HostGroups["ci"].Paused)
+	assert.False(t, out.Plan.Paused)
+}
+
+// Outside its host group's grant window a host gets no new lease, unless its
+// rollout ignores the window; a lease that runs goes on when it closes.
+func TestGrantWindow(t *testing.T) {
+	setup := func(t *testing.T) (*worldBuilder, time.Time) {
+		t.Helper()
+
+		b := newWorldBuilder(t)
+		opens := b.w.Now.Add(time.Hour).UTC().Truncate(time.Minute)
+		b.w.HostGroupSettings = map[string]fleet.HostGroupSettings{"bench": {GrantWindow: &fleet.GrantWindow{
+			Spans: []fleet.WindowSpan{{
+				Days:  []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"},
+				Start: opens.Format("15:04"), Duration: fleet.Duration(time.Hour),
+			}},
+		}}}
+		b.host("a", 0)
+		b.host("x", 0).Group = "bench"
+		b.wants("a", packagesNeed("2.0"))
+		b.wants("x", packagesNeed("2.0"))
+
+		return b, opens
+	}
+
+	t.Run("closed", func(t *testing.T) {
+		b, opens := setup(t)
+		out := b.step()
+
+		assert.Equal(t, []string{"a"}, b.leasedHosts(), "the default group has no window")
+		assert.Equal(t, map[string]string{"x": "outside window, opens " + opens.Format(time.RFC3339)},
+			queueReasons(out.Plan))
+		assert.Equal(t, WaitWindow, out.Plan.Queue[0].Wait)
+		assert.Empty(t, out.Plan.Queue[0].Rollout)
+		assert.False(t, out.Plan.HostGroups["bench"].WindowOpen)
+		assert.Equal(t, opens, *out.Plan.HostGroups["bench"].WindowNext)
+		assert.True(t, out.Plan.HostGroups[""].WindowOpen)
+	})
+
+	t.Run("ignored", func(t *testing.T) {
+		b, _ := setup(t)
+		b.step()
+		b.mustRollout(scopedKey("bench", packagesKey("2.0"))).IgnoreWindow = true
+		b.step()
+
+		assert.Equal(t, []string{"a", "x"}, b.leasedHosts())
+	})
+
+	t.Run("open, then closed while the lease runs", func(t *testing.T) {
+		b, opens := setup(t)
+		b.step()
+		b.advance(opens.Sub(b.w.Now) + time.Minute)
+
+		out := b.step()
+		require.Contains(t, b.leasedHosts(), "x")
+		assert.True(t, out.Plan.HostGroups["bench"].WindowOpen)
+		assert.Nil(t, out.Plan.HostGroups["bench"].WindowNext)
+
+		b.report("x", protocol.PhaseApplying, true)
+		b.advance(time.Hour)
+		b.step()
+		assert.NotNil(t, b.lease("x"), "a closing window ends no lease")
+	})
+}
+
+// A busy host gets no lease and is no canary: the next member is.
+func TestBusyHostIsNotGranted(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.host("a", 0)
+	b.host("b", 0)
+	b.wants("a", packagesNeed("2.0"))
+	b.wants("b", packagesNeed("2.0"))
+	b.get("a").Status.Busy = []protocol.BusyState{{Name: "job", Busy: true, Reason: "running", Scope: protocol.BusyScopeHost}}
+
+	out := b.step()
+
+	assert.Equal(t, []string{"b"}, b.leasedHosts())
+	assert.Equal(t, "b", b.mustRollout(packagesKey("2.0")).Canary)
+	assert.Equal(t, map[string]string{"a": "busy: job: running"}, queueReasons(out.Plan))
+	assert.Equal(t, WaitBusy, out.Plan.Queue[0].Wait)
+	assert.Empty(t, out.Plan.Queue[0].Rollout)
+	assert.Equal(t, "job: running", out.Plan.Hosts["a"].Busy)
+	assert.Empty(t, out.Plan.Hosts["b"].Busy)
+
+	// Busy once its lease runs: the lease goes on.
+	b.report("b", protocol.PhaseApplying, true)
+	b.get("b").Status.Busy = []protocol.BusyState{{Name: "job", Busy: true, Scope: protocol.BusyScopeHost}}
+	b.step()
+	assert.NotNil(t, b.lease("b"))
+}
+
+// The network gate holds back only the host groups bound to the network.
+func TestClosedGateDoesNotBlockAnUnboundHostGroup(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.w.NetworkBinds = func(hostGroup string) bool { return hostGroup != "ci" }
+	b.healthMod = func(n *fleet.NetworkHealth) { n.FinalityLagEpochs = 7 }
+	b.refreshHealth()
+	b.host("d", 10)
+	b.host("c", 10).Group = "ci"
+	b.wants("d", packagesNeed("2.0"))
+	b.wants("c", packagesNeed("2.0"))
+
+	out := b.step()
+
+	assert.Equal(t, []string{"c"}, b.leasedHosts())
+	assert.Equal(t, map[string]string{"d": "network gate: finality lag 7 epochs > 3"}, queueReasons(out.Plan))
+	assert.False(t, out.Plan.HostGroups["ci"].Network)
+	assert.True(t, out.Plan.HostGroups[""].Network)
+}
+
+// A controller without a network has no beacon view and grants all the same.
+func TestNoNetworkGrants(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.w.NetworkBinds = func(string) bool { return false }
+	b.w.Health = fleet.NetworkHealth{}
+	b.host("a", 10).Group = "ci"
+	b.host("b", 0)
+	b.wants("a", packagesNeed("2.0"))
+	b.wants("b", packagesNeed("2.0"))
+
+	out := b.step()
+
+	assert.True(t, out.Plan.Gate.OK)
+	assert.Empty(t, out.Plan.Gate.Reasons)
+	assert.Equal(t, []string{"a", "b"}, b.leasedHosts())
+}

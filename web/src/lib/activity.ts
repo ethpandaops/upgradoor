@@ -5,6 +5,7 @@ import {
   list,
   type DeployWindow,
   type Gate,
+  type HostGroupRow,
   type HostListing,
   type QueueEntry,
   type Rollout,
@@ -12,6 +13,7 @@ import {
 } from '../api/types';
 import { GATE_APPROVAL_HINT, approvableAtGate } from './approvals';
 import { absoluteTime, pauseLabel } from './format';
+import { UNKNOWN_BUSY } from './timeline';
 
 type AttentionKind =
   | 'gate'
@@ -24,7 +26,8 @@ type AttentionKind =
   | 'held'
   | 'incompatible'
   | 'silent'
-  | 'verb';
+  | 'verb'
+  | 'group-busy';
 
 export interface AttentionItem {
   /** Stable key for the list. */
@@ -47,8 +50,8 @@ function waitingHosts(n: number): string {
 
 /**
  * attentionItems groups everything that keeps hosts from being served until
- * the network recovers or a person acts: what is broken (a closed gate, a
- * halted rollout) first, then what merely waits for a decision.
+ * the network recovers or a person acts: what is broken (a closed gate, a halted rollout) first, then
+ * what merely waits. Without a network gate is undefined.
  */
 export function attentionItems(input: {
   gate: Gate | undefined;
@@ -57,6 +60,9 @@ export function attentionItems(input: {
   queue: readonly QueueEntry[];
   rollouts: readonly Rollout[];
   hosts: readonly HostListing[];
+  hostGroups?: readonly HostGroupRow[];
+  /** fleet names the default host group. */
+  fleet?: string;
 }): AttentionItem[] {
   const { queue } = input;
   const items: AttentionItem[] = [];
@@ -141,7 +147,7 @@ export function attentionItems(input: {
 
   // An auto rollout at the closed gate rolls through it only once a person approves it.
   const byHost = new Map(queue.map(q => [q.host, q]));
-  for (const rollout of input.rollouts) {
+  for (const rollout of input.gate ? input.rollouts : []) {
     if (!approvableAtGate(rollout, byHost)) continue;
     const hosts = queue.filter(q => q.wait === 'gate' && q.rollout === rollout.id).map(q => q.host);
     items.push({
@@ -197,6 +203,25 @@ export function attentionItems(input: {
       title: silent.length === 1 ? `${silent[0] as string} is silent` : `${silent.length} hosts are silent`,
       detail: 'The agent has stopped syncing; the host is left alone until it reports again.',
       hosts: silent,
+    });
+  }
+
+  // An unknown busy state is told per host group; known busy states clear by themselves.
+  const groupOf = new Map(input.hosts.map(h => [h.name, h.group ?? '']));
+  const label = (name: string) => name || input.fleet || 'default';
+  const unknown = list(input.hostGroups).filter(g => g.busy?.startsWith(UNKNOWN_BUSY));
+
+  for (const g of unknown) {
+    const waiting = hostsWaiting('busy').filter(h => groupOf.get(h) === g.name);
+    items.push({
+      id: `group-busy/${g.name}`,
+      kind: 'group-busy',
+      tone: 'warning',
+      title: `The busy state of ${label(g.name)} is unknown`,
+      detail:
+        `Busy ${g.busy ?? UNKNOWN_BUSY}: no host of the group is disrupted until it reports again` +
+        (waiting.length > 0 ? `. ${waitingHosts(waiting.length)}.` : '.'),
+      hosts: waiting,
     });
   }
 

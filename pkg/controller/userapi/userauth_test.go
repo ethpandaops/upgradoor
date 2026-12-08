@@ -11,10 +11,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethpandaops/upgradoor/pkg/controller/authz"
 	"github.com/ethpandaops/upgradoor/pkg/controller/controllertest"
 	"github.com/ethpandaops/upgradoor/pkg/controller/fleet"
 	"github.com/ethpandaops/upgradoor/pkg/controller/httpjson"
 	"github.com/ethpandaops/upgradoor/pkg/controller/scheduler"
+	"github.com/ethpandaops/upgradoor/pkg/controller/views"
 )
 
 // userRoute is one authenticated route with a request that succeeds.
@@ -490,4 +492,41 @@ func TestConfiguredServiceName(t *testing.T) {
 		h.serve(hold.request(provider.Grant(t, "-all,+upgradoor-dev:manage"))).Code)
 	require.Equal(t, http.StatusUnauthorized,
 		h.serve(read.request(provider.Grant(t, "-all,+upgradoor:all"))).Code)
+}
+
+// TestTokenTeamsWithoutTeamsModule: without the teams module a login has no
+// teams and a team twin allows nothing.
+func TestTokenTeamsWithoutTeamsModule(t *testing.T) {
+	c := controllertest.NewClock(controllertest.Epoch)
+	provider := controllertest.NewAuthProvider(t, c, true)
+
+	h := newHarness(t, func(o *Options) {
+		o.AuthProviderURL = provider.Server.URL
+		o.Modules = views.Modules{Network: true}
+		o.Now = c.Now
+	})
+	h.clock = c
+	h.start()
+	controllertest.OwnershipFixture(h.store)
+
+	hold := userRoute{
+		method: http.MethodPost, path: "/api/v1/actions/hold", body: `{"hosts":["` + controllertest.HostMixed + `"]}`,
+	}
+
+	rec := h.serve(hold.request(provider.Grant(t, "+upgradoor:team_*", "lighthouse")))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, httpjson.ErrorBody{Error: "forbidden: this login lacks the feature upgradoor:manage"},
+		controllertest.DecodeJSON[httpjson.ErrorBody](t, rec))
+	assert.Empty(t, h.sched.Recorded())
+
+	require.Equal(t, http.StatusOK, h.serve(hold.request(provider.Grant(t, "+upgradoor:manage", "lighthouse"))).Code)
+	require.Len(t, h.sched.Recorded(), 1)
+	assert.Equal(t, scheduler.Authorization{By: authz.FeatureManage}, h.sched.Recorded()[0].Auth)
+
+	req := userRoute{method: http.MethodGet, path: "/api/v1/hosts"}.
+		request(provider.Grant(t, "+upgradoor:team_details", "lighthouse"))
+	u, err := h.srv.users.authenticate(req)
+	require.NoError(t, err)
+	assert.Empty(t, u.Teams)
+	assert.Equal(t, views.Access{}, h.srv.Access(u))
 }
