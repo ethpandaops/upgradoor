@@ -1,5 +1,5 @@
 {
- "version": "bd9a2e8a75f8",
+ "version": "a6478942cd37",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -981,6 +981,11 @@
     "n": "toRevision",
     "t": "s",
     "omit": true
+   },
+   {
+    "n": "deployed",
+    "t": "b",
+    "omit": true
    }
   ],
   "Inventory": [
@@ -1860,6 +1865,11 @@
     "n": "command",
     "t": "o",
     "of": "CommandDelta",
+    "omit": true
+   },
+   {
+    "n": "deployed",
+    "t": "b",
     "omit": true
    }
   ],

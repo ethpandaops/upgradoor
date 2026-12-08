@@ -266,6 +266,8 @@ interface ImageNeed {
   fromDigest?: string;
   toDigest: string;
   toRevision?: string;
+  /** Ansible deployed the container while its tag pointed at toDigest: the need answers to no roll policy. */
+  deployed?: boolean;
 }
 
 /** protocol.OverrideNeed: recreate one container so that it runs what the host's overrides file says. */
@@ -614,6 +616,8 @@ export interface RolloutTarget {
   /** The soft deploy changes the command line, and how (the same on every host of the target; absent from older agents). */
   flags?: boolean;
   command?: CommandDelta;
+  /** A moved tag that Ansible deployed on every host that asks for it. */
+  deployed?: boolean;
 }
 
 /** views.RolloutView: a fleet.Rollout with its policy. */

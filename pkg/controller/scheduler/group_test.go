@@ -249,6 +249,32 @@ func TestDeployWithAMovedTagAnswersToTheImagePolicy(t *testing.T) {
 	assert.Equal(t, fleet.PolicyManual, b.w.Settings.RolloutPolicy(next))
 }
 
+// A moved tag that Ansible deployed on every host that asks for it rolls
+// under a manual image policy; one host that was not deployed holds it.
+func TestDeployOfAMovedTagIsAuto(t *testing.T) {
+	b := newWorldBuilder(t)
+	b.w.Settings.PolicyImage = fleet.PolicyManual
+	b.host("a", 10)
+	b.host("b", 10)
+	b.wantsInGroup("a", "geth", protocol.KindEL, "geth", imgGeth, digestA)
+	b.wantsInGroup("b", "geth", protocol.KindEL, "geth", imgGeth, digestA)
+	b.get("a").Status.Needs[0].Image.Deployed = true
+	b.step()
+
+	r := b.openGroup(protocol.KindEL, "geth")
+	assert.Equal(t, fleet.PolicyManual, b.w.Settings.RolloutPolicy(r), "b was not deployed")
+	assert.Nil(t, b.lease("a"))
+
+	b.get("b").Status.Needs[0].Image.Deployed = true
+	b.advance(time.Second)
+	b.step()
+
+	next := b.openGroup(protocol.KindEL, "geth")
+	assert.Equal(t, r.ID, next.ID, "the same rollout")
+	assert.Equal(t, fleet.PolicyAuto, b.w.Settings.RolloutPolicy(next))
+	assert.True(t, b.lease("a") != nil || b.lease("b") != nil)
+}
+
 // A soft deploy's target carries how the command line changes, as the agent
 // reports it; from an older agent it has none.
 func TestDeployTargetCarriesTheCommandDelta(t *testing.T) {
