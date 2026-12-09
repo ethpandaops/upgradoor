@@ -60,6 +60,9 @@ type View struct {
 	// ActionsRan is the inventory hash after the last run of each action,
 	// by name; the agent sets it after Classify.
 	ActionsRan map[string]string
+	// Redeploys are the Ansible deploys of containers that already ran
+	// their target, by container; the agent sets it after Classify.
+	Redeploys map[string]Redeploy
 }
 
 // Container returns the container of that name in the view, or nil.

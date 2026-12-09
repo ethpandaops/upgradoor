@@ -76,6 +76,11 @@ type agent struct {
 	managed    map[string]plan.Deployed
 	managedErr string
 
+	// redeployMu guards redeploys: the Ansible deploys of containers that
+	// already ran their target, by container.
+	redeployMu sync.Mutex
+	redeploys  map[string]plan.Redeploy
+
 	// ranMu guards actionsRan: the inventory hash after the last run of each
 	// action, by name. Kept in memory: after a restart a due action may run
 	// once more.

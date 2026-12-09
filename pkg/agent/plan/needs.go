@@ -3,6 +3,7 @@ package plan
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/ethpandaops/upgradoor/pkg/imageref"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
@@ -67,7 +68,7 @@ func Needs(policy *Policy, view *View, manual []protocol.Need) []protocol.Need {
 				continue
 			}
 
-			if n, ok := imageNeed(c); ok {
+			if n, ok := imageNeed(c, view.Redeploys); ok {
 				needs = append(needs, n)
 			}
 		}
@@ -143,13 +144,54 @@ func targetNeed(
 	}, true
 }
 
+// Redeploy is an Ansible deploy of a container that already ran its target:
+// the image need to the digest its tag pointed at then counts as deployed.
+type Redeploy struct {
+	// At is when the deploy came, From the digest the container ran.
+	At   time.Time
+	From string
+	// To is the tag's digest by the first lookup after At; until then every
+	// digest counts.
+	To string
+}
+
+// Settle takes in the container as it is now and reports whether the
+// redeploy still stands: the container runs From and the tag has not been
+// found at From after At.
+func (r *Redeploy) Settle(c *protocol.Container) bool {
+	if c == nil || c.Digest != r.From {
+		return false
+	}
+
+	rc := c.Registry
+	if r.To != "" || rc == nil || rc.Digest == "" || rc.Error != "" || !rc.CheckedAt.After(r.At) {
+		return true
+	}
+
+	if rc.Digest == r.From {
+		return false
+	}
+
+	r.To = rc.Digest
+
+	return true
+}
+
+// covers reports whether the redeploy asked for the move from one digest to
+// another.
+func (r *Redeploy) covers(from, to string) bool {
+	return r.From == from && (r.To == "" || r.To == to)
+}
+
 // imageNeed returns a container's image need when its tag points at another
-// digest than it runs.
-func imageNeed(c *protocol.Container) (protocol.Need, bool) {
+// digest than it runs; deployed when a redeploy of the container covers it.
+func imageNeed(c *protocol.Container, redeploys map[string]Redeploy) (protocol.Need, bool) {
 	rc := c.Registry
 	if !c.Managed || c.NotRolled != "" || rc == nil || rc.Digest == "" || rc.Digest == c.Digest {
 		return protocol.Need{}, false
 	}
+
+	rd, deployed := redeploys[c.Name]
 
 	return protocol.Need{
 		ID:   protocol.ImageNeedID(c.Name, rc.Digest),
@@ -157,6 +199,7 @@ func imageNeed(c *protocol.Container) (protocol.Need, bool) {
 		Image: &protocol.ImageNeed{
 			Container: c.Name, Kind: c.Kind, Team: c.Team, Image: c.Image,
 			FromDigest: c.Digest, ToDigest: rc.Digest, ToRevision: rc.Revision,
+			Deployed: deployed && rd.covers(c.Digest, rc.Digest),
 		},
 	}, true
 }

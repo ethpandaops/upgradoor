@@ -71,6 +71,7 @@ func (a *agent) cycle(ctx context.Context) bool {
 	files := a.inputs()
 	view := plan.Classify(&a.cfg.Policy, &facts, &files, a.tracker.Checks(), a.now())
 	view.ActionsRan = a.ranActions()
+	view.Redeploys = a.settleRedeploys(&view)
 
 	// Stale containers change nothing of what is followed.
 	if facts.Fresh {

@@ -57,6 +57,9 @@ type RolloutTarget struct {
 	FromImage string                 `json:"fromImage,omitempty"`
 	Flags     bool                   `json:"flags,omitempty"`
 	Command   *protocol.CommandDelta `json:"command,omitempty"`
+	// Deployed: every host that asks for the moved tag was deployed by
+	// Ansible while it pointed at Digest (protocol.ImageNeed.Deployed).
+	Deployed bool `json:"deployed,omitempty"`
 }
 
 // RolloutState is the lifecycle state of a rollout.
@@ -177,10 +180,10 @@ func (r *Rollout) Directed() bool {
 }
 
 // Deployed reports whether every target of the rollout is an Ansible
-// deploy (RolloutTarget.Spec); a rollout without targets is not.
+// deploy (RolloutTarget.Spec or Deployed); a rollout without targets is not.
 func (r *Rollout) Deployed() bool {
 	return len(r.Targets) > 0 && !slices.ContainsFunc(r.Targets, func(t RolloutTarget) bool {
-		return t.Spec == ""
+		return t.Spec == "" && !t.Deployed
 	})
 }
 

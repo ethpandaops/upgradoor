@@ -227,6 +227,50 @@ func TestNeeds(t *testing.T) {
 	assert.Equal(t, "sha256:b", manual[0].Image.ToDigest)
 }
 
+// A redeploy marks the image need of the digest the tag pointed at when
+// Ansible ran, and ends when the tag turns out not to have moved or the
+// container runs something else.
+func TestRedeploy(t *testing.T) {
+	p := needsPolicy(protocol.VerbRoll)
+	deployed := func(rd Redeploy) bool {
+		v := observed(p)
+		v.Redeploys = map[string]Redeploy{"geth": rd}
+
+		return Needs(p, v, nil)[0].Image.Deployed
+	}
+
+	assert.True(t, deployed(Redeploy{From: "sha256:a"}), "no lookup since the deploy: any digest")
+	assert.True(t, deployed(Redeploy{From: "sha256:a", To: "sha256:b"}))
+	assert.False(t, deployed(Redeploy{From: "sha256:a", To: "sha256:c"}), "the tag moved on after the deploy")
+	assert.False(t, deployed(Redeploy{From: "sha256:z"}))
+
+	at := testNow
+	c := func(digest, tag string, checked time.Time) *protocol.Container {
+		return &protocol.Container{Digest: digest, Registry: &protocol.RegistryCheck{Digest: tag, CheckedAt: checked}}
+	}
+
+	for name, tt := range map[string]struct {
+		c    *protocol.Container
+		keep bool
+		to   string
+	}{
+		"container gone":           {nil, false, ""},
+		"container rolled":         {c("sha256:b", "sha256:b", at.Add(time.Minute)), false, ""},
+		"lookup before the deploy": {c("sha256:a", "sha256:b", at.Add(-time.Minute)), true, ""},
+		"tag moved":                {c("sha256:a", "sha256:b", at.Add(time.Minute)), true, "sha256:b"},
+		"tag did not move":         {c("sha256:a", "sha256:a", at.Add(time.Minute)), false, ""},
+		"tag not looked up at all": {&protocol.Container{Digest: "sha256:a"}, true, ""},
+	} {
+		rd := Redeploy{At: at, From: "sha256:a"}
+		assert.Equal(t, tt.keep, rd.Settle(tt.c), name)
+		assert.Equal(t, tt.to, rd.To, name)
+	}
+
+	settled := Redeploy{At: at, From: "sha256:a", To: "sha256:b"}
+	assert.True(t, settled.Settle(c("sha256:a", "sha256:c", at.Add(time.Hour))))
+	assert.Equal(t, "sha256:b", settled.To, "the digest of the first lookup stays")
+}
+
 // A container off its target gets a spec or override need, never an image need.
 func TestNeedsOfTargets(t *testing.T) {
 	p := needsPolicy(protocol.VerbRoll)

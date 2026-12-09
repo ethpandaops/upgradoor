@@ -44,6 +44,7 @@ func (l localAPI) Status() local.Status {
 	files := a.inputs()
 	view := plan.Classify(&a.cfg.Policy, facts, &files, a.tracker.Checks(), a.now())
 	view.ActionsRan = a.ranActions()
+	view.Redeploys = a.settleRedeploys(&view)
 	manual, _ := a.state.ManualAndCurrent()
 
 	out.Hold, out.OverridesError = view.Hold, view.OverridesError
@@ -223,7 +224,9 @@ func (l localAPI) InitOverrides(user string) (string, error) {
 // container's entry and, with Reset, clears its override; the overrides
 // file's default lines follow. A container the agent rolls and that runs
 // something else than its target is reported now, in the staggered rollout
-// of its team and kind. Without Docker it refuses with host.ErrDockerDisabled.
+// of its team and kind; one that runs its target is noted as redeployed, so
+// that a moved tag rolls it whatever the roll policy. Without Docker it
+// refuses with host.ErrDockerDisabled.
 func (l localAPI) Deploy(
 	ctx context.Context, user string, req *local.DeployRequest,
 ) (*local.DeployResult, error) {
@@ -291,6 +294,7 @@ func (l localAPI) Deploy(
 	exists, managed, differs := plan.DeployState(&a.cfg.Policy, &view, req.Container)
 
 	a.layout(&view, &files)
+	a.noteRedeploy(&view, req.Container, managed)
 
 	out := &local.DeployResult{
 		Container: req.Container, Exists: exists, Managed: managed, Changed: changed,
@@ -308,6 +312,45 @@ func (l localAPI) Deploy(
 	}
 
 	return out, nil
+}
+
+// noteRedeploy remembers the deploy of a container the agent rolls and that
+// runs its target, and forgets an earlier one of any other.
+func (a *agent) noteRedeploy(view *plan.View, name string, managed bool) {
+	a.redeployMu.Lock()
+	defer a.redeployMu.Unlock()
+
+	delete(a.redeploys, name)
+
+	c := view.Container(name)
+	if !managed || c == nil || c.Digest == "" || !view.Targets[name].InSync {
+		return
+	}
+
+	if a.redeploys == nil {
+		a.redeploys = make(map[string]plan.Redeploy, len(view.Containers))
+	}
+
+	a.redeploys[name] = plan.Redeploy{At: a.now(), From: c.Digest}
+}
+
+// settleRedeploys drops the redeploys that are over and returns a copy of
+// the others.
+func (a *agent) settleRedeploys(view *plan.View) map[string]plan.Redeploy {
+	a.redeployMu.Lock()
+	defer a.redeployMu.Unlock()
+
+	for name, rd := range a.redeploys {
+		if !rd.Settle(view.Container(name)) {
+			delete(a.redeploys, name)
+
+			continue
+		}
+
+		a.redeploys[name] = rd
+	}
+
+	return maps.Clone(a.redeploys)
 }
 
 // deployed is a container's entry of managed.yaml as last read, or nil.

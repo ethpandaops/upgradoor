@@ -85,6 +85,9 @@ type ImageNeed struct {
 	ToDigest   string `json:"toDigest"`
 	// ToRevision is the revision label of the target image, if known.
 	ToRevision string `json:"toRevision,omitempty"`
+	// Deployed: Ansible deployed the container while its tag pointed at
+	// ToDigest; the need answers to no roll policy.
+	Deployed bool `json:"deployed,omitempty"`
 }
 
 // OverrideNeed asks to recreate one managed container so that it runs what

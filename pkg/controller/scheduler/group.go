@@ -94,7 +94,9 @@ func targetOf(n *protocol.Need) fleet.RolloutTarget {
 		}
 	}
 
-	return fleet.RolloutTarget{Image: n.Image.Image, Digest: n.Image.ToDigest, Revision: n.Image.ToRevision}
+	return fleet.RolloutTarget{
+		Image: n.Image.Image, Digest: n.Image.ToDigest, Revision: n.Image.ToRevision, Deployed: n.Image.Deployed,
+	}
 }
 
 // targetID identifies a part of a target: a spec by its key, a tag by its
@@ -118,19 +120,27 @@ type groupTarget struct {
 }
 
 // add offers one need. For a tag the freshest registry check wins; on a tie
-// the smaller digest.
+// the smaller digest. A tag is deployed while every need to its digest is.
 func (g *groupTarget) add(n *protocol.Need, checked time.Time) {
 	t := targetOf(n)
 	id := targetID(&t)
 
 	cur, ok := g.parts[id]
-	if ok && t.Spec == "" && t.Digest != cur.Digest {
+
+	switch {
+	case !ok:
+	case t.Spec != "":
+		return
+	case t.Digest == cur.Digest:
+		cur.Deployed = cur.Deployed && t.Deployed
+		g.parts[id] = cur
+
+		return
+	default:
 		c := checked.Compare(g.checked[id])
 		if c < 0 || (c == 0 && t.Digest > cur.Digest) {
 			return
 		}
-	} else if ok {
-		return
 	}
 
 	g.parts[id] = t
@@ -235,6 +245,14 @@ func (p *pass) supersedeGroup(r *fleet.Rollout, rep *reportedNeeds) {
 				"the target changed: "+groupTitle(r.ContainerKind, r.Team, []fleet.RolloutTarget{t}))
 
 			return
+		}
+	}
+
+	// The rollout keeps its target; whether Ansible deployed it follows the hosts.
+	for i := range r.Targets {
+		if t, ok := g.parts[targetID(&r.Targets[i])]; ok && t.Deployed != r.Targets[i].Deployed {
+			r.Targets = slices.Clone(r.Targets)
+			r.Targets[i].Deployed = t.Deployed
 		}
 	}
 }

@@ -461,6 +461,7 @@ func TestLocalDeploy(t *testing.T) {
 		Container: "geth", Exists: true, Managed: true, Changed: true, Roll: local.DeployRollNone, Ignore: managed,
 	}, *res)
 	assert.False(t, woken(), "in line with the target")
+	assert.Equal(t, agenttest.GethV1, a.redeploys["geth"].From, "a tag that moved is rolled as deployed")
 	assert.Contains(t, e.readOverrides(), "  geth:\n    # default image: "+agenttest.GethImage+"\n"+
 		"    # default command:\n    #   - --http\n    #   - --maxpeers=50\n    # image:\n")
 
@@ -470,6 +471,7 @@ func TestLocalDeploy(t *testing.T) {
 		Ignore: managed,
 	}, *res)
 	assert.True(t, woken())
+	assert.Empty(t, a.redeploys, "off its target: the spec need is the deploy")
 	assert.Contains(t, e.readOverrides(), "    # default image: "+agenttest.FixImage+"\n", "the default lines follow")
 
 	// An override is kept by a deploy and cleared by a reset.
