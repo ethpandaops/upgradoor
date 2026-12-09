@@ -129,7 +129,9 @@ type Change struct {
 	// Image is the replacement's image reference, against which the digest
 	// is verified; empty keeps the container's own.
 	Image string
-	// Command replaces the arguments after the entrypoint when SetCommand.
+	// Command replaces the arguments after the entrypoint when SetCommand;
+	// an empty one runs the entrypoint alone, and is refused for a container
+	// without entrypoint.
 	Command    []string
 	SetCommand bool
 	// Base, when SetBase, replaces the override labels; nil removes them.

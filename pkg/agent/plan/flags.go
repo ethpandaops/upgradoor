@@ -19,13 +19,22 @@ const (
 // applyFlags returns a copy of command with remove, then add applied; it is
 // idempotent. Remove: "--name=value" drops equal arguments; "--name" also
 // drops "--name=*" and "--name <value>"; "--name value" drops that adjacent
-// pair. Add appends an entry ("--name value" as two arguments) unless it is
+// pair. Removals repeat until nothing more matches and leave alone the
+// arguments of an entry of add, so a second application finds nothing to
+// change. Add appends an entry ("--name value" as two arguments) unless it is
 // already there. Nothing else is interpreted.
 func applyFlags(command, add, remove []string) []string {
 	out := slices.Clone(command)
 
-	for _, entry := range remove {
-		out = removeFlag(out, entry)
+	// A removal can bring together arguments another one matches.
+	for changed := true; changed; {
+		changed = false
+
+		for _, entry := range remove {
+			next := removeFlag(out, entry, addedArgs(out, add))
+			changed = changed || len(next) != len(out)
+			out = next
+		}
 	}
 
 	for _, entry := range add {
@@ -35,6 +44,24 @@ func applyFlags(command, add, remove []string) []string {
 	}
 
 	return out
+}
+
+// addedArgs marks the arguments of command that belong to an entry of add.
+func addedArgs(command, add []string) []bool {
+	added := make([]bool, len(command))
+
+	for _, entry := range add {
+		args := flagArgs(entry)
+		for i := 0; i+len(args) <= len(command); i++ {
+			if slices.Equal(command[i:i+len(args)], args) {
+				for j := range args {
+					added[i+j] = true
+				}
+			}
+		}
+	}
+
+	return added
 }
 
 func flagArgs(entry string) []string {
@@ -56,33 +83,37 @@ func containsRun(command, args []string) bool {
 	return false
 }
 
-func removeFlag(command []string, entry string) []string {
+func removeFlag(command []string, entry string, keep []bool) []string {
 	args := flagArgs(entry)
 	byName := len(args) == 1 && strings.HasPrefix(entry, "-") && !strings.Contains(entry, "=")
 	out := make([]string, 0, len(command))
 
 	for i := 0; i < len(command); i++ {
 		arg := command[i]
+		n := 0
 
 		switch {
 		case len(args) == 2:
 			if arg == args[0] && i+1 < len(command) && command[i+1] == args[1] {
-				i++
-
-				continue
+				n = 2
 			}
 		case arg == entry:
+			n = 1
 			// "--name value": the value goes with its name.
-			if byName && i+1 < len(command) && !strings.HasPrefix(command[i+1], "-") {
-				i++
+			if byName && i+1 < len(command) && !strings.HasPrefix(command[i+1], "-") && !keep[i+1] {
+				n = 2
 			}
-
-			continue
 		case byName && strings.HasPrefix(arg, entry+"="):
+			n = 1
+		}
+
+		if n == 0 || slices.Contains(keep[i:i+n], true) {
+			out = append(out, arg)
+
 			continue
 		}
 
-		out = append(out, arg)
+		i += n - 1
 	}
 
 	return out

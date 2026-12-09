@@ -218,6 +218,10 @@ func (r *dockerRuntime) planRecreate(
 
 	spec.apply(change)
 
+	if err := spec.emptyCommand(change, newImage.Config); err != nil {
+		return nil, err
+	}
+
 	return &recreatePlan{
 		name:       name,
 		old:        old,

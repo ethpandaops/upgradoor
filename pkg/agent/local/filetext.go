@@ -519,7 +519,7 @@ func (t *text) addHistory(container string, name int, pad string, at time.Time, 
 	}
 
 	t.splice(insert, insert, []string{fmt.Sprintf("%s# [%s] %s %s: %s",
-		pad, container, at.UTC().Format(time.RFC3339), plan.Line(who), plan.Line(note))})
+		pad, container, at.UTC().Format(time.RFC3339), commentText(plan.Line(who)), commentText(plan.Line(note)))})
 
 	kept := 0
 
@@ -738,13 +738,16 @@ func commandLines(pad string, command []string) []string {
 }
 
 // scalar writes a string as a plain YAML scalar when it reads back as that
-// string, else as a JSON string.
+// string where the file puts it, else as a JSON string. Either holds only
+// characters a comment can hold too.
 func scalar(s string) string {
 	var doc yaml.Node
 
-	if s != "" && !strings.ContainsAny(s, "\n\r\t") && yaml.Unmarshal([]byte(s), &doc) == nil &&
-		len(doc.Content) == 1 {
-		n := doc.Content[0]
+	// As in the file: a sequence item, the same context as a mapping value.
+	if s != "" && strings.IndexFunc(s, unsafeInLine) < 0 && !strings.Contains(s, "\t") &&
+		yaml.Unmarshal([]byte("- "+s), &doc) == nil && len(doc.Content) == 1 &&
+		doc.Content[0].Kind == yaml.SequenceNode && len(doc.Content[0].Content) == 1 {
+		n := doc.Content[0].Content[0]
 		if n.Kind == yaml.ScalarNode && n.Style == 0 && n.Tag == "!!str" && n.Value == s {
 			return s
 		}
@@ -754,7 +757,8 @@ func scalar(s string) string {
 }
 
 // jsonString writes a string as a JSON string, which is a YAML string too:
-// nothing in it can be read as YAML.
+// nothing in it can be read as YAML. What JSON leaves raw but YAML does not
+// take raw is escaped as \uXXXX, which both read.
 func jsonString(s string) string {
 	var buf bytes.Buffer
 
@@ -763,5 +767,42 @@ func jsonString(s string) string {
 	// Encoding a string cannot fail.
 	_ = enc.Encode(s)
 
-	return strings.TrimSuffix(buf.String(), "\n")
+	var out strings.Builder
+
+	for _, r := range strings.TrimSuffix(buf.String(), "\n") {
+		if unsafeInLine(r) {
+			fmt.Fprintf(&out, `\u%04x`, r)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+
+	return out.String()
+}
+
+// commentText makes text safe in a comment line: what could end the
+// comment or that YAML refuses becomes a blank.
+func commentText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unsafeInLine(r) {
+			return ' '
+		}
+
+		return r
+	}, s)
+}
+
+// unsafeInLine reports whether YAML refuses r in a line, reads it as a line
+// break (NEL, U+2028, U+2029), or reads it wrong: a raw U+FEFF trips
+// gopkg.in/yaml.v3 at the edge of its buffer.
+func unsafeInLine(r rune) bool {
+	switch {
+	case r == 0x2028, r == 0x2029, r == 0xfeff:
+		return true
+	case r == '\t', r >= 0x20 && r <= 0x7e, r >= 0xa0 && r <= 0xd7ff, r >= 0xe000 && r <= 0xfffd,
+		r >= 0x10000 && r <= 0x10ffff:
+		return false
+	default:
+		return true
+	}
 }
