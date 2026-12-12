@@ -35,7 +35,7 @@ func (o *operation) bringBack(ctx context.Context) error {
 		}
 
 		if !o.failed && len(rec.Touched) > 0 {
-			if err := o.verify(ctx, rec.Touched, deadline); err != nil {
+			if err := o.verify(ctx, rec, deadline); err != nil {
 				return err
 			}
 		}

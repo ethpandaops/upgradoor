@@ -30,8 +30,11 @@ const (
 // transiently failed pull; their number is the number of retries.
 var defaultPullBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
 
-// keyImage is the log field of an image reference.
-const keyImage = "image"
+// Log fields of an image reference and a container name.
+const (
+	keyImage     = "image"
+	keyContainer = "container"
+)
 
 // reasonPullInterrupted defers the steps of an operation whose pulls a
 // restart of the agent cut short.

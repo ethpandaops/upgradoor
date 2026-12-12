@@ -119,9 +119,17 @@ func (o *operation) start(lp *plan.LeasePlan) bool {
 		first = protocol.PhaseAction
 	}
 
-	bootID := ""
-	if o.view != nil && o.view.System != nil {
-		bootID = o.view.System.BootID
+	var (
+		bootID   string
+		unstable []string
+	)
+
+	if o.view != nil {
+		unstable = unstableBefore(o.view.Containers, lp.WasRunning, o.now())
+
+		if o.view.System != nil {
+			bootID = o.view.System.BootID
+		}
 	}
 
 	revoked := ""
@@ -139,6 +147,7 @@ func (o *operation) start(lp *plan.LeasePlan) bool {
 		cur.Started = true
 		cur.BootID = bootID
 		cur.WasRunning = slices.Clone(lp.WasRunning)
+		cur.Unstable = unstable
 		cur.Operation.Phase = first
 		cur.Operation.StartedAt = o.now()
 		cur.Operation.UpdatedAt = cur.Operation.StartedAt

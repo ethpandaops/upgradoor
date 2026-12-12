@@ -68,6 +68,11 @@ type Record struct {
 	WasRunning []string `json:"wasRunning,omitempty"`
 	// Touched are the containers the verifying phase watches.
 	Touched []string `json:"touched,omitempty"`
+	// Unstable are the containers of WasRunning that crashed or kept
+	// restarting before the operation: verifying does not count them.
+	Unstable []string `json:"unstable,omitempty"`
+	// Recreated are the needs served by the recreate of each container.
+	Recreated map[string][]string `json:"recreated,omitempty"`
 	// RebootIssuedAt is when the rebooting phase was entered.
 	RebootIssuedAt time.Time `json:"rebootIssuedAt,omitzero"`
 	// DrainStarted: the drain hook was started, or with only a restore hook
@@ -510,6 +515,14 @@ func (r *Record) clone() *Record {
 
 	out.WasRunning = slices.Clone(r.WasRunning)
 	out.Touched = slices.Clone(r.Touched)
+	out.Unstable = slices.Clone(r.Unstable)
+
+	if r.Recreated != nil {
+		out.Recreated = make(map[string][]string, len(r.Recreated))
+		for name, ids := range r.Recreated {
+			out.Recreated[name] = slices.Clone(ids)
+		}
+	}
 
 	return &out
 }

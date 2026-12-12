@@ -65,11 +65,113 @@ func TestVerifyingCatchesARestartingContainer(t *testing.T) {
 	assert.Equal(t, protocol.PhaseFailed, op.Phase)
 	assert.Contains(t, op.Error, "container geth kept restarting: ")
 	assert.Contains(t, op.Error, ", never up 80ms")
-	// The recreate itself worked; what failed is the operation.
-	assert.Equal(t, protocol.StepDone, stepOf(t, op, need.ID).Status)
+	// The failure is that of the recreated container's need.
+	assert.Equal(t, protocol.StepFailed, stepOf(t, op, need.ID).Status)
+	assert.Equal(t, op.Error, stepOf(t, op, need.ID).Error)
 
 	e.assertPhases("lease-crashloop", protocol.PhasePulling, protocol.PhaseApplying, protocol.PhaseStarting,
 		protocol.PhaseVerifying, protocol.PhaseFailed)
+}
+
+// crashLoop crashes a container every few milliseconds until the test ends.
+func crashLoop(t *testing.T, e *env, name string) {
+	t.Helper()
+
+	var (
+		done = make(chan struct{})
+		wg   sync.WaitGroup
+	)
+
+	t.Cleanup(func() {
+		close(done)
+		wg.Wait()
+	})
+
+	wg.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(10 * time.Millisecond):
+				_ = e.host.Crash(name)
+			}
+		}
+	})
+}
+
+// Of two recreated containers the one that keeps restarting fails its own
+// need; the other need stays done.
+func TestVerifyingFailsTheNeedOfTheFaultyContainer(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, agenttest.BaseScenario())
+	e.cfg = Config{Window: 80 * time.Millisecond, Timeout: 400 * time.Millisecond}
+	e.pull(agenttest.GethImage, agenttest.GethV2)
+	e.pull(agenttest.TekuImage, agenttest.TekuV2)
+
+	var once sync.Once
+
+	e.host.OnCall(func(call string) {
+		if strings.HasPrefix(call, "recreate geth") {
+			once.Do(func() { crashLoop(t, e, "geth") })
+		}
+	})
+
+	e.start(t.Context())
+
+	geth, teku := gethNeed(agenttest.GethV2), tekuNeed()
+	e.grant("lease-two", geth, teku)
+
+	op := e.awaitFinished("lease-two")
+	assert.Equal(t, protocol.PhaseFailed, op.Phase)
+	assert.Contains(t, op.Error, "container geth kept restarting: ")
+	assert.Equal(t, protocol.StepFailed, stepOf(t, op, geth.ID).Status)
+	assert.Contains(t, stepOf(t, op, geth.ID).Error, "container geth kept restarting: ")
+	assert.Equal(t, protocol.StepDone, stepOf(t, op, teku.ID).Status)
+	assert.Empty(t, stepOf(t, op, teku.ID).Error)
+}
+
+// A container that kept restarting before the operation and still does
+// after its recreate does not fail the operation.
+func TestVerifyingExcusesAContainerThatWasUnstableBefore(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, agenttest.BaseScenario())
+	e.cfg = Config{Window: 80 * time.Millisecond, Timeout: 400 * time.Millisecond}
+	e.pull(agenttest.GethImage, agenttest.GethV2)
+
+	require.NoError(t, e.host.Crash("geth"))
+	crashLoop(t, e, "geth")
+
+	e.start(t.Context())
+
+	need := gethNeed(agenttest.GethV2)
+	e.grant("lease-broken-before", need)
+
+	op := e.awaitFinished("lease-broken-before")
+	assert.Equal(t, protocol.PhaseDone, op.Phase, op.Error)
+	assert.Equal(t, protocol.StepDone, stepOf(t, op, need.ID).Status)
+	assert.Equal(t, agenttest.GethV2, e.host.Container("geth").Digest, "it is rolled all the same")
+}
+
+func TestUnstableBefore(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	long := now.Add(-time.Hour)
+
+	containers := []protocol.Container{
+		{Name: "up", State: protocol.StateRunning, StartedAt: long},
+		{Name: "restarted-long-ago", State: protocol.StateRunning, StartedAt: long, RestartCount: 3},
+		{Name: "just-started", State: protocol.StateRunning, StartedAt: now.Add(-time.Second)},
+		{Name: "just-restarted", State: protocol.StateRunning, StartedAt: now.Add(-time.Second), RestartCount: 3},
+		{Name: "restarting", State: protocol.StateRestarting, StartedAt: long, RestartCount: 3},
+		{Name: "crashed", State: protocol.StateExited, ExitCode: 1, StartedAt: long},
+		{Name: "not-ours", State: protocol.StateRestarting},
+	}
+	names := []string{"up", "restarted-long-ago", "just-started", "just-restarted", "restarting", "crashed"}
+
+	assert.Equal(t, []string{"just-restarted", "restarting", "crashed"}, unstableBefore(containers, names, now))
 }
 
 // steppedClock only moves when told to.
