@@ -36,7 +36,7 @@ func applyFixture(t *testing.T, h *History, name string) {
 	entries, err := ParseJournal(readFixture(t, name))
 	require.NoError(t, err)
 
-	h.Apply(entries, testKeys.Owner)
+	h.Apply(entries, testKeys.Owner, nil)
 }
 
 func ptr(t time.Time) *time.Time { return &t }
@@ -145,7 +145,7 @@ func TestHistoryEndsUnknown(t *testing.T) {
 
 	// A late logout of a session already ended changes nothing.
 	h2.Apply([]Entry{{Cursor: "late", Time: at("12:01:00"), Boot: boot12, PID: 1200,
-		Message: "pam_unix(sshd:session): session closed for user alice"}}, nil)
+		Message: "pam_unix(sshd:session): session closed for user alice"}}, nil, nil)
 	assert.Equal(t, at("10:05:00"), *h2.Groups[len(h2.Groups)-1].LastLogout)
 }
 
@@ -172,7 +172,7 @@ func TestHistoryGroups(t *testing.T) {
 	// An Ansible run: many short sessions, one after another.
 	for i := range 300 {
 		s := start.Add(time.Duration(i) * 3 * time.Second)
-		h.Apply(session(3000+i, 40000+i, s, s.Add(2*time.Second), "devops", "10.0.0.9", fpGitHub), testKeys.Owner)
+		h.Apply(session(3000+i, 40000+i, s, s.Add(2*time.Second), "devops", "10.0.0.9", fpGitHub), testKeys.Owner, nil)
 	}
 
 	require.Len(t, h.Groups, 1, "one group")
@@ -183,33 +183,50 @@ func TestHistoryGroups(t *testing.T) {
 	last := start.Add(299*3*time.Second + 2*time.Second)
 
 	// Another user, another address and another key are other groups.
-	h.Apply(session(5000, 1, last, last.Add(time.Second), "root", "10.0.0.9", fpGitHub), testKeys.Owner)
-	h.Apply(session(5001, 2, last, last.Add(time.Second), "devops", "10.0.0.10", fpGitHub), testKeys.Owner)
-	h.Apply(session(5002, 3, last, last.Add(time.Second), "devops", "10.0.0.9", fpComment), testKeys.Owner)
-	h.Apply(session(5003, 4, last, last.Add(time.Second), "devops", "10.0.0.9", fpPlain), testKeys.Owner)
+	h.Apply(session(5000, 1, last, last.Add(time.Second), "root", "10.0.0.9", fpGitHub), testKeys.Owner, nil)
+	h.Apply(session(5001, 2, last, last.Add(time.Second), "devops", "10.0.0.10", fpGitHub), testKeys.Owner, nil)
+	h.Apply(session(5002, 3, last, last.Add(time.Second), "devops", "10.0.0.9", fpComment), testKeys.Owner, nil)
+	h.Apply(session(5003, 4, last, last.Add(time.Second), "devops", "10.0.0.9", fpPlain), testKeys.Owner, nil)
 	assert.Len(t, h.Groups, 5)
 
 	// Within the window after the last logout a session joins.
 	join := last.Add(Window)
-	h.Apply(session(6000, 5, join, join.Add(time.Minute), "devops", "10.0.0.9", fpGitHub), testKeys.Owner)
+	h.Apply(session(6000, 5, join, join.Add(time.Minute), "devops", "10.0.0.9", fpGitHub), testKeys.Owner, nil)
 	assert.Equal(t, 301, h.Groups[0].Sessions)
 
 	// Past the window it starts a new group.
 	late := join.Add(time.Minute + Window + time.Second)
-	h.Apply(session(6001, 6, late, late.Add(time.Minute), "devops", "10.0.0.9", fpGitHub), testKeys.Owner)
+	h.Apply(session(6001, 6, late, late.Add(time.Minute), "devops", "10.0.0.9", fpGitHub), testKeys.Owner, nil)
 	assert.Len(t, h.Groups, 6)
 
 	// A session that starts while one is open joins, however long it lasts.
 	h3 := NewHistory(at("09:00:00"))
-	h3.Apply(session(1, 1, at("10:00:00"), at("13:00:00"), "devops", "10.0.0.9", fpGitHub)[:1], testKeys.Owner)
-	h3.Apply(session(2, 2, at("12:00:00"), at("12:01:00"), "devops", "10.0.0.9", fpGitHub), testKeys.Owner)
+	h3.Apply(session(1, 1, at("10:00:00"), at("13:00:00"), "devops", "10.0.0.9", fpGitHub)[:1], testKeys.Owner, nil)
+	h3.Apply(session(2, 2, at("12:00:00"), at("12:01:00"), "devops", "10.0.0.9", fpGitHub), testKeys.Owner, nil)
 	require.Len(t, h3.Groups, 1)
 	assert.Equal(t, 2, h3.Groups[0].Sessions)
 	assert.Equal(t, 1, h3.Groups[0].Open)
 
 	// A login read twice is one session.
-	h3.Apply(session(1, 1, at("10:00:00"), at("13:00:00"), "devops", "10.0.0.9", fpGitHub)[:1], testKeys.Owner)
+	h3.Apply(session(1, 1, at("10:00:00"), at("13:00:00"), "devops", "10.0.0.9", fpGitHub)[:1], testKeys.Owner, nil)
 	assert.Equal(t, 2, h3.Groups[0].Sessions)
+}
+
+func TestHistoryIgnoresKeys(t *testing.T) {
+	t.Parallel()
+
+	h := NewHistory(at("09:00:00"))
+	ignore := func(fingerprint string) bool { return fingerprint == fpComment }
+
+	entries := session(1, 100, at("10:00:00"), at("10:00:02"), "devops", "10.0.0.9", fpComment)
+	entries = append(entries, session(3, 101, at("10:00:01"), at("10:01:00"), "devops", "10.0.0.9", fpGitHub)...)
+	h.Apply(entries, testKeys.Owner, ignore)
+
+	assert.Equal(t, entries[len(entries)-1].Cursor, h.Cursor, "the journal is read past an ignored login")
+	assert.Empty(t, h.Sessions)
+	require.Len(t, h.Groups, 1, "the ignored key opens no group")
+	assert.Equal(t, fpGitHub, h.Groups[0].Fingerprint)
+	assert.Equal(t, 1, h.Groups[0].Sessions)
 }
 
 func TestHistoryQueue(t *testing.T) {
@@ -221,7 +238,7 @@ func TestHistoryQueue(t *testing.T) {
 	start := at("01:00:00")
 	for i := range MaxClosed + 150 {
 		s := start.Add(time.Duration(i) * time.Hour)
-		h.Apply(session(i+1, i+1, s, s.Add(time.Second), "devops", "10.0.0.9", fpGitHub), testKeys.Owner)
+		h.Apply(session(i+1, i+1, s, s.Add(time.Second), "devops", "10.0.0.9", fpGitHub), testKeys.Owner, nil)
 		h.CloseIdle(s.Add(Window + time.Second))
 	}
 
@@ -248,7 +265,7 @@ func TestHistoryQueue(t *testing.T) {
 	// A group that closed after the report keeps waiting.
 	next := h.Report()
 	s := start.Add(time.Duration(MaxClosed+200) * time.Hour)
-	h.Apply(session(9999, 1, s, s.Add(time.Second), "devops", "10.0.0.9", fpGitHub), testKeys.Owner)
+	h.Apply(session(9999, 1, s, s.Add(time.Second), "devops", "10.0.0.9", fpGitHub), testKeys.Owner, nil)
 	h.CloseIdle(s.Add(Window + time.Second))
 	h.Ack(next, h.NextSeq)
 	require.Len(t, h.Closed, MaxClosed-50-protocol.MaxSSHClosed+1)

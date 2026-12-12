@@ -66,8 +66,8 @@ func NewHistory(since time.Time) *History {
 
 // Apply reads journal entries in order: a login opens a session (and joins
 // or opens a group), a logout or a closed connection ends it. The cursor
-// moves to the last entry.
-func (h *History) Apply(entries []Entry, lookup Lookup) {
+// moves to the last entry. A login with a key ignore accepts is left out.
+func (h *History) Apply(entries []Entry, lookup Lookup, ignore func(fingerprint string) bool) {
 	for i := range entries {
 		e := &entries[i]
 		h.Cursor = e.Cursor
@@ -80,7 +80,9 @@ func (h *History) Apply(entries []Entry, lookup Lookup) {
 
 		switch ev.kind {
 		case eventLogin:
-			h.login(e, &ev, lookup)
+			if ev.fingerprint == "" || ignore == nil || !ignore(ev.fingerprint) {
+				h.login(e, &ev, lookup)
+			}
 		case eventEndAddr:
 			if i := h.find(func(s *Session) bool {
 				return s.Boot == e.Boot && s.From == ev.from && s.Port == ev.port

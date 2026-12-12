@@ -121,7 +121,7 @@ func (s *sshLogins) collect(ctx context.Context, boot string) {
 			break
 		}
 
-		h.Apply(entries, lookup)
+		h.Apply(entries, lookup, s.cfg.IgnoresKey)
 
 		if !more {
 			if h.ReadTo.Before(now) {
