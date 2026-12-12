@@ -1,6 +1,7 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -71,6 +72,16 @@ func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	}
 
 	return resp.out, resp.err
+}
+
+// RunHead answers like Run, cut after the complete lines of limit bytes.
+func (f *fakeRunner) RunHead(ctx context.Context, limit int, name string, args ...string) ([]byte, bool, error) {
+	out, err := f.Run(ctx, name, args...)
+	if err != nil || limit <= 0 || len(out) <= limit {
+		return out, false, err
+	}
+
+	return out[:bytes.LastIndexByte(out[:limit], '\n')+1], true, nil
 }
 
 // Exec answers a configured command under the key "exec <argv>".

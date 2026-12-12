@@ -52,18 +52,28 @@ func TestSSHJournal(t *testing.T) {
 
 	s := newOSSystem(logrus.New(), nil, t.TempDir(), runner)
 
-	out, err := s.SSHJournal(context.Background(), "", since, until)
+	out, more, err := s.SSHJournal(context.Background(), "", since, until)
 	require.NoError(t, err)
 	assert.Equal(t, "{}\n", string(out))
+	assert.False(t, more)
 	assert.Equal(t, []string{key}, runner.recorded())
 	assert.Contains(t, key, "--since=@1795000000 --until=@1795003600")
 
-	_, err = s.SSHJournal(context.Background(), "x;y z", since, until)
+	_, _, err = s.SSHJournal(context.Background(), "x;y z", since, until)
 	require.ErrorContains(t, err, "not a cursor")
 
-	_, err = s.SSHJournal(context.Background(), "s=1;i=2", since, until)
+	_, _, err = s.SSHJournal(context.Background(), "s=1;i=2", since, until)
 	require.Error(t, err, "the runner fails")
 	assert.Contains(t, runner.recorded()[1], "--after-cursor=s=1;i=2 --until=@1795003600")
+
+	// A journal larger than one read comes back cut after a complete line.
+	line := `{"MESSAGE":"` + strings.Repeat("x", 1<<20) + `"}` + "\n"
+	runner.set(key, []byte(strings.Repeat(line, 6)), nil)
+
+	out, more, err = s.SSHJournal(context.Background(), "", since, until)
+	require.NoError(t, err)
+	assert.True(t, more)
+	assert.Equal(t, strings.Repeat(line, 3), string(out))
 }
 
 func TestSSHAlive(t *testing.T) {

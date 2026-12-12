@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,45 @@ func TestCommandErrorMessage(t *testing.T) {
 }
 
 // Command output is bounded.
+func TestExecuteHead(t *testing.T) {
+	t.Parallel()
+
+	seq, err := lookupCommand("seq")
+	if err != nil {
+		t.Skip("no seq on this machine")
+	}
+
+	// More output than the head: the program is stopped, the lines are whole.
+	start := time.Now()
+	out, more, err := execute(t.Context(), seq, "seq", []string{"1", "100000000"}, 1000)
+	require.NoError(t, err)
+	assert.True(t, more)
+	assert.Less(t, time.Since(start), 5*time.Second, "not run to its end")
+	assert.LessOrEqual(t, len(out), 1000)
+	assert.True(t, strings.HasPrefix(string(out), "1\n2\n3\n"))
+	assert.True(t, strings.HasSuffix(string(out), "\n"))
+
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	assert.Equal(t, strconv.Itoa(len(lines)), lines[len(lines)-1], "no line is cut or missing")
+
+	// Less than the head: all of it.
+	out, more, err = execute(t.Context(), seq, "seq", []string{"1", "3"}, 1000)
+	require.NoError(t, err)
+	assert.False(t, more)
+	assert.Equal(t, "1\n2\n3\n", string(out))
+
+	// A line longer than the head cannot be returned.
+	_, _, err = execute(t.Context(), seq, "seq", []string{"1000000", "1000009"}, 4)
+	require.ErrorContains(t, err, "a line of the output exceeds 4 bytes")
+
+	// A cancelled caller is an error, also with a full head.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, _, err = execute(ctx, seq, "seq", []string{"1", "100000000"}, 1000)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestOutputBuffers(t *testing.T) {
 	tail := &tailBuffer{limit: 8}
 	for _, chunk := range []string{"abc", "defgh", "ij", "0123456789abcdef", "Z"} {

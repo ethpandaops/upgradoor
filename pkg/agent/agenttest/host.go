@@ -80,10 +80,11 @@ type Host struct {
 	calls  []string
 	notes  []string
 	onCall func(call string)
-	// journal are the journal lines SSHJournal reads; sshAlive the running
-	// sshd processes.
-	journal  [][]byte
-	sshAlive map[int]bool
+	// journal are the journal lines SSHJournal reads, journalBatch how many
+	// one read returns (0: all); sshAlive the running sshd processes.
+	journal      [][]byte
+	journalBatch int
+	sshAlive     map[int]bool
 }
 
 var _ host.Host = (*Host)(nil)
@@ -1062,16 +1063,18 @@ func (h *Host) PullNotes() []string {
 
 // SSHJournal implements host.Host (op "journal", no call recorded): the
 // lines of SetSSHJournal after cursor, or from since without one, up to
-// until.
-func (h *Host) SSHJournal(ctx context.Context, cursor string, since, until time.Time) ([]byte, error) {
-	if err := h.begin(ctx, "journal", ""); err != nil {
-		return nil, fmt.Errorf("agenttest: journal: %w", err)
+// until; at most SetSSHJournalBatch of them, with more set when lines follow.
+func (h *Host) SSHJournal(
+	ctx context.Context, cursor string, since, until time.Time,
+) (out []byte, more bool, err error) {
+	if err = h.begin(ctx, "journal", ""); err != nil {
+		return nil, false, fmt.Errorf("agenttest: journal: %w", err)
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	var out []byte
+	lines := 0
 
 	after := cursor == ""
 
@@ -1091,13 +1094,18 @@ func (h *Host) SSHJournal(ctx context.Context, cursor string, since, until time.
 		case !after:
 			after = head.Cursor == cursor
 		case at.After(until):
-			return out, nil
+			return out, false, nil
 		case cursor != "" || !at.Before(since):
+			if h.journalBatch > 0 && lines == h.journalBatch {
+				return out, true, nil
+			}
+
 			out = append(append(out, line...), '\n')
+			lines++
 		}
 	}
 
-	return out, nil
+	return out, false, nil
 }
 
 // SSHAlive implements host.Host: the PIDs of SetSSHAlive.
@@ -1114,6 +1122,14 @@ func (h *Host) SetSSHJournal(lines ...[]byte) {
 	defer h.mu.Unlock()
 
 	h.journal = append(h.journal, lines...)
+}
+
+// SetSSHJournalBatch bounds the lines one SSHJournal read returns; 0 for all.
+func (h *Host) SetSSHJournalBatch(lines int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.journalBatch = lines
 }
 
 // SetSSHAlive marks an sshd process running or gone.

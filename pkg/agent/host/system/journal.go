@@ -22,6 +22,10 @@ var journalFixedArgs = []string{
 	"SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session",
 }
 
+// maxJournalRead bounds what one read of the journal returns; a host with
+// many logins is read in pieces.
+const maxJournalRead = 4 << 20
+
 // journalCursor is the form of a journal cursor.
 var journalCursor = regexp.MustCompile(`^[0-9A-Za-z=;]{1,512}$`)
 
@@ -72,17 +76,19 @@ func unixArg(arg, prefix string) bool {
 }
 
 // SSHJournal implements System.
-func (s *osSystem) SSHJournal(ctx context.Context, cursor string, since, until time.Time) ([]byte, error) {
+func (s *osSystem) SSHJournal(
+	ctx context.Context, cursor string, since, until time.Time,
+) (out []byte, more bool, err error) {
 	if cursor != "" && !journalCursor.MatchString(cursor) {
-		return nil, fmt.Errorf("journal: not a cursor: %q", cursor)
+		return nil, false, fmt.Errorf("journal: not a cursor: %q", cursor)
 	}
 
-	out, err := s.runner.Run(ctx, cmdJournalctl, journalArgs(cursor, since, until)...)
+	out, more, err = s.runner.RunHead(ctx, maxJournalRead, cmdJournalctl, journalArgs(cursor, since, until)...)
 	if err != nil {
-		return nil, fmt.Errorf("journal: %w", err)
+		return nil, false, fmt.Errorf("journal: %w", err)
 	}
 
-	return out, nil
+	return out, more, nil
 }
 
 // sshdNames are the process names of an sshd session.
