@@ -209,6 +209,17 @@ func TestHoldState(t *testing.T) {
 			},
 		},
 		{
+			"local, until a new image", &Overrides{Known: true, Holds: map[string]Hold{protocol.HolderHost: {
+				Reason: "b crashes", Images: map[string]string{"docker.io/a/b:c": "sha256:b", "docker.io/a/a:c": "sha256:a"},
+			}}},
+			protocol.Hold{
+				Local: true, LocalReason: "b crashes (until a new image of docker.io/a/a:c, docker.io/a/b:c)",
+				Holds: []protocol.HostHold{{
+					Holder: protocol.HolderHost, Reason: "b crashes (until a new image of docker.io/a/a:c, docker.io/a/b:c)",
+				}},
+			},
+		},
+		{
 			"staff's", &Overrides{Known: true, Holds: map[string]Hold{protocol.HolderStaff: {Until: &future}}},
 			staffHold,
 		},

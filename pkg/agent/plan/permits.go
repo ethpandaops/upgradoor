@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethpandaops/upgradoor/pkg/imageref"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
@@ -198,6 +199,28 @@ const defaultLocalHoldReason = "held"
 // LocalHold is the local hold a socket caller sets on the host.
 func LocalHold(user, reason string, now time.Time) Hold {
 	return Hold{By: bareUser(user), Reason: cmp.Or(Line(reason), defaultLocalHoldReason), At: now.UTC()}
+}
+
+// LocalHoldUntilNewImage is a local hold that ends by itself once the tags
+// of the named containers point at another digest than they do in view.
+func LocalHoldUntilNewImage(view *View, user, reason string, containers []string, now time.Time) (Hold, error) {
+	hold := LocalHold(user, reason, now)
+	hold.Images = make(map[string]string, len(containers))
+
+	for _, name := range containers {
+		c := view.Container(name)
+		if why, _ := rollable(c, name); why != "" {
+			return Hold{}, Refusal("%s", why)
+		}
+
+		if c.Registry == nil || c.Registry.Digest == "" {
+			return Hold{}, Refusal("the tag of container %s has not been looked up yet", name)
+		}
+
+		hold.Images[imageref.Normalize(c.Image)] = c.Registry.Digest
+	}
+
+	return hold, nil
 }
 
 func bareUser(user string) string {

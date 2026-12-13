@@ -172,6 +172,9 @@ type HoldRequest struct {
 	Reason string `json:"reason"`
 	// Release lifts the local hold instead.
 	Release bool `json:"release,omitempty"`
+	// UntilNewImage names containers: the hold ends by itself once their
+	// tags point at another digest than they do now.
+	UntilNewImage []string `json:"untilNewImage,omitempty"`
 }
 
 // RollRequest is the body of POST /v1/rolls.

@@ -1,12 +1,14 @@
 package plan
 
 import (
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethpandaops/upgradoor/pkg/imageref"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
@@ -274,4 +276,48 @@ func TestDirectedHold(t *testing.T) {
 
 	d.By = &protocol.Actor{User: "pk@example.org", Teams: []string{"geth"}, Feature: "team_manage"}
 	assert.Equal(t, Hold{By: "pk@example.org", Reason: "split", At: testNow}, DirectedHold(d, testNow))
+}
+
+func TestLocalHoldUntilNewImage(t *testing.T) {
+	v := observed(needsPolicy())
+	key := imageref.Normalize("ethpandaops/geth:master")
+
+	got, err := LocalHoldUntilNewImage(v, "local:pk", "geth b crashes", []string{"geth"}, testNow)
+	require.NoError(t, err)
+	assert.Equal(t, Hold{
+		By: "pk", Reason: "geth b crashes", At: testNow, Images: map[string]string{key: v.Checks[key].Digest},
+	}, got)
+
+	assert.False(t, got.Moved(v), "the tag still points at the digest it was held at")
+
+	moved := *v
+	moved.Checks = maps.Clone(v.Checks)
+	rc := moved.Checks[key]
+
+	rc.Error = "registry: 503"
+	moved.Checks[key] = rc
+	assert.False(t, got.Moved(&moved), "a failed lookup proves nothing")
+
+	rc.Digest, rc.Error = "sha256:c", ""
+	moved.Checks[key] = rc
+	assert.True(t, got.Moved(&moved))
+
+	delete(moved.Checks, key)
+	assert.False(t, got.Moved(&moved), "a tag that was not looked up has not moved")
+
+	moved.Tags = map[string]string{}
+	assert.True(t, got.Moved(&moved), "a tag nothing follows any more holds nothing back")
+
+	plain := LocalHold("local:pk", "debugging", testNow)
+	assert.False(t, plain.Moved(&moved), "a hold without images ends on the host only")
+
+	_, err = LocalHoldUntilNewImage(v, "local:pk", "", []string{"missing"}, testNow)
+	require.ErrorIs(t, err, ErrRefused)
+	require.ErrorContains(t, err, "does not exist")
+
+	checks := hostChecks()
+	delete(checks, key)
+	unknown := Classify(needsPolicy(), hostFacts(), known(), checks, testNow)
+	_, err = LocalHoldUntilNewImage(&unknown, "local:pk", "", []string{"geth"}, testNow)
+	require.ErrorContains(t, err, "has not been looked up yet")
 }

@@ -3,6 +3,8 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -77,6 +79,10 @@ type Hold struct {
 	At     time.Time `json:"at"`
 	// Until is when the hold ends by itself; nil for one without an end.
 	Until *time.Time `json:"until,omitempty"`
+	// Images are the tags the hold waits for, by normalised reference, with
+	// the digest each pointed at when the hold was set. The hold ends by
+	// itself once none of them points at its digest any more.
+	Images map[string]string `json:"images,omitempty"`
 }
 
 // Bounds of an override that is not written by hand.
@@ -166,6 +172,42 @@ func (e *Entry) Validate() error {
 // Expired reports whether the hold's end has passed at now.
 func (h *Hold) Expired(now time.Time) bool {
 	return h != nil && h.Until != nil && !h.Until.After(now)
+}
+
+// Moved reports whether every tag the hold waits for points at another
+// digest than when the hold was set. A tag that is no longer followed counts
+// as moved; one whose lookup failed or is still missing does not.
+func (h *Hold) Moved(view *View) bool {
+	if h == nil || len(h.Images) == 0 {
+		return false
+	}
+
+	for key, digest := range h.Images {
+		if _, ok := view.Tags[key]; !ok {
+			continue
+		}
+
+		rc, ok := view.Checks[key]
+		if !ok || rc.Digest == "" || rc.Error != "" || rc.Digest == digest {
+			return false
+		}
+	}
+
+	return true
+}
+
+// describe is the hold's reason with what it waits for.
+func (h *Hold) describe() string {
+	if len(h.Images) == 0 {
+		return h.Reason
+	}
+
+	wait := "until a new image of " + strings.Join(slices.Sorted(maps.Keys(h.Images)), ", ")
+	if h.Reason == "" {
+		return wait
+	}
+
+	return h.Reason + " (" + wait + ")"
 }
 
 // Line cuts free text to one trimmed, valid UTF-8 line of at most 512 bytes.

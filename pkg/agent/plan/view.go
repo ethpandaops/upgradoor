@@ -257,11 +257,13 @@ func HoldState(files *Overrides, now time.Time) protocol.Hold {
 			continue
 		}
 
+		reason := h.describe()
+
 		if holder == protocol.HolderHost {
-			out.Local, out.LocalReason = true, h.Reason
+			out.Local, out.LocalReason = true, reason
 		}
 
-		out.Holds = append(out.Holds, protocol.HostHold{Holder: holder, By: h.By, Reason: h.Reason, At: h.At})
+		out.Holds = append(out.Holds, protocol.HostHold{Holder: holder, By: h.By, Reason: reason, At: h.At})
 	}
 
 	slices.SortFunc(out.Holds, protocol.HoldOrder)
