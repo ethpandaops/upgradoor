@@ -18,9 +18,16 @@ func newHoldCmd() *cobra.Command {
 
 	client := socketFlag(cmd)
 
+	var untilNewImage []string
+
+	cmd.Flags().StringSliceVar(&untilNewImage, "until-new-image", nil,
+		"containers: the hold ends by itself once their tags point at a new image")
+
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		return printAnswer(cmd, func(ctx context.Context) (*local.Answer, error) {
-			return client().Hold(ctx, &local.HoldRequest{Reason: strings.Join(args, " ")})
+			return client().Hold(ctx, &local.HoldRequest{
+				Reason: strings.Join(args, " "), UntilNewImage: untilNewImage,
+			})
 		})
 	}
 

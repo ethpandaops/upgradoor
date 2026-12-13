@@ -78,6 +78,7 @@ func (a *agent) cycle(ctx context.Context) bool {
 		a.tracker.Track(view.Tags)
 		a.tags = followed(&view)
 		a.layout(&view, &files)
+		a.lapseHold(&view, &files)
 	}
 
 	a.takeLocalRolls(&view)

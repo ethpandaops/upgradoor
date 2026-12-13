@@ -96,6 +96,7 @@ upgradoor roll <container>...   request a roll and follow it
 upgradoor override set|clear    set or clear an override (--image, --add-flag, --remove-flag, --until)
 upgradoor init-overrides        lay out the overrides file
 upgradoor hold [reason]         hold the host; upgradoor release lifts it
+                                (--until-new-image beacon,validator: also lifted once their tag moves)
 upgradoor deploy <container>    record what Ansible deployed (root only)
 upgradoor key                   create the host key, print its public key
 upgradoor verify-cert           print what a host certificate certifies

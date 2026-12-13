@@ -115,6 +115,17 @@ func (l localAPI) Hold(user string, req *local.HoldRequest) error {
 		err = a.state.SetHold(protocol.HolderHost, nil)
 	} else {
 		hold := plan.LocalHold(user, req.Reason, a.now())
+
+		if len(req.UntilNewImage) > 0 {
+			hold, err = plan.LocalHoldUntilNewImage(l.currentView(), user, req.Reason, req.UntilNewImage, a.now())
+			if err != nil {
+				rec.Result, rec.Error = local.Refused, err.Error()
+				a.audit.Record(rec)
+
+				return err
+			}
+		}
+
 		err = a.state.SetHold(protocol.HolderHost, &hold)
 	}
 
@@ -129,6 +140,31 @@ func (l localAPI) Hold(user string, req *local.HoldRequest) error {
 	}
 
 	return err
+}
+
+// lapseHold lifts the local hold once the tags it waits for have moved.
+func (a *agent) lapseHold(view *plan.View, files *plan.Overrides) {
+	hold, ok := files.Holds[protocol.HolderHost]
+	if !ok || !hold.Moved(view) {
+		return
+	}
+
+	rec := &local.Record{
+		Action: "hold.lapse", Source: local.SourceAgent, Holder: protocol.HolderHost,
+		Reason: "the image moved: " + hold.Reason, Result: local.Accepted,
+	}
+
+	err := a.state.SetHold(protocol.HolderHost, nil)
+	if err != nil {
+		rec.Result, rec.Error = local.Failed, err.Error()
+	}
+
+	a.audit.Record(rec)
+
+	if err == nil {
+		delete(files.Holds, protocol.HolderHost)
+		view.Hold = plan.HoldState(files, a.now())
+	}
 }
 
 // noLocalHold says why a release has nothing to release, naming the holds
@@ -379,6 +415,25 @@ func deployedText(d *plan.Deployed) string {
 	}
 
 	return "image " + d.Image + ", command " + strings.Join(d.Command, " ")
+}
+
+// currentView is what the last cycle saw with the registry checks as they
+// are now; an empty view before the first cycle.
+func (l localAPI) currentView() *plan.View {
+	a := l.a
+
+	a.mu.Lock()
+	facts := a.seen
+	a.mu.Unlock()
+
+	if facts == nil {
+		return &plan.View{}
+	}
+
+	files := a.inputs()
+	view := plan.Classify(&a.cfg.Policy, facts, &files, a.tracker.Checks(), a.now())
+
+	return &view
 }
 
 // lastView is the view of the last cycle; an empty one before the first.

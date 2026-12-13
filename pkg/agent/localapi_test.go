@@ -16,6 +16,7 @@ import (
 	"github.com/ethpandaops/upgradoor/pkg/agent/agenttest"
 	"github.com/ethpandaops/upgradoor/pkg/agent/local"
 	"github.com/ethpandaops/upgradoor/pkg/agent/plan"
+	"github.com/ethpandaops/upgradoor/pkg/imageref"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
 )
 
@@ -560,4 +561,45 @@ func TestOverridesDisabled(t *testing.T) {
 
 	home := filepath.Join(filepath.Dir(filepath.Dir(e.cfg.Local.ManagedFile)), "home")
 	assert.NoFileExists(t, filepath.Join(home, "overrides.yaml"), "no overrides file is written")
+}
+
+// A hold until a new image keeps the host from the digest it was set at and
+// ends by itself once the tag points at another one.
+func TestLocalHoldUntilNewImage(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, agenttest.BaseScenario())
+	e.host.SetRegistry(agenttest.GethImage, agenttest.GethV2, "")
+	e.start()
+
+	c := local.NewClient(e.cfg.Local.Socket.Path)
+	awaitLocal(t, c, "the new digest", func(st *local.Status) bool {
+		return slices.ContainsFunc(st.Containers, func(c local.Container) bool {
+			return c.Name == "geth" && c.Registry != nil && c.Registry.Digest == agenttest.GethV2
+		})
+	})
+
+	_, err := c.Hold(t.Context(), &local.HoldRequest{Reason: "v2 crashes", UntilNewImage: []string{"missing"}})
+	require.ErrorContains(t, err, "does not exist")
+
+	_, err = c.Hold(t.Context(), &local.HoldRequest{Reason: "v2 crashes", UntilNewImage: []string{"geth"}})
+	require.NoError(t, err)
+
+	req := e.ctrl.Await("the hold", func(req *protocol.SyncRequest) bool { return req.Hold.Local })
+	assert.Equal(t, "v2 crashes (until a new image of "+imageref.Normalize(agenttest.GethImage)+")", req.Hold.LocalReason)
+	assert.Equal(t, agenttest.GethV2,
+		field(t, e.stateOnDisk(), "holds", "host", "images", imageref.Normalize(agenttest.GethImage)))
+
+	_, err = c.Roll(t.Context(), "geth")
+	require.ErrorContains(t, err, "v2 crashes")
+
+	e.host.SetRegistry(agenttest.GethImage, agenttest.GethV3, "")
+
+	req = e.ctrl.Await("the hold lapsed", func(req *protocol.SyncRequest) bool {
+		return !req.Hold.Active() && hasNeed(req, protocol.ImageNeedID("geth", agenttest.GethV3))
+	})
+	assert.False(t, req.Hold.Local)
+
+	assert.Equal(t, []string{"hold.set refused", "hold.set accepted", "roll.request refused", "hold.lapse accepted"},
+		auditActions(e.auditRecords()))
 }
