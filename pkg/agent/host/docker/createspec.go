@@ -28,6 +28,9 @@ type createSpec struct {
 	PrimaryEndpoint *network.EndpointSettings
 	// Extra are the networks connected after the create, sorted by name.
 	Extra []networkAttachment
+	// imageEntrypoint: Config.Entrypoint is the old image's, given only so
+	// that the daemon leaves the command empty.
+	imageEntrypoint bool
 }
 
 // networkAttachment is one network endpoint to configure.
@@ -63,6 +66,9 @@ func buildCreateSpec(
 		return nil, errors.New("container has no name")
 	}
 
+	spec.imageEntrypoint = oldImage != nil && len(spec.Config.Entrypoint) > 0 &&
+		slices.Equal(spec.Config.Entrypoint, oldImage.Entrypoint)
+
 	nameAnonymousMounts(spec.HostConfig.Mounts, old.Mounts)
 	spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, anonymousVolumeMounts(old)...)
 	spec.setNetworks(old)
@@ -96,6 +102,43 @@ func (s *createSpec) apply(change *Change) {
 	maps.Copy(labels, change.Labels)
 
 	s.Config.Labels = labels
+}
+
+// bareEntrypoint settles the entrypoint of a replacement on img, its image,
+// after apply. A replacement without command gets the entrypoint that
+// applies: the daemon fills an empty command from the image unless an
+// entrypoint is given. The container's own entrypoint stays, the old image's
+// gives way to img's. Without an entrypoint nothing would be left to run.
+func (s *createSpec) bareEntrypoint(change *Change, img *dockerspec.DockerOCIImageConfig) error {
+	if len(s.Config.Cmd) > 0 {
+		if s.imageEntrypoint {
+			s.Config.Entrypoint = nil
+		}
+
+		return nil
+	}
+
+	if !s.imageEntrypoint && !change.SetCommand {
+		return nil
+	}
+
+	entrypoint := s.Config.Entrypoint
+	if s.imageEntrypoint || len(entrypoint) == 0 {
+		entrypoint = nil
+
+		if img != nil {
+			entrypoint = img.Entrypoint
+		}
+	}
+
+	if len(entrypoint) == 0 || slices.Equal(entrypoint, []string{""}) {
+		return errors.New("an empty command leaves nothing to run: the container has no entrypoint " +
+			"(Docker would run the image's default command instead)")
+	}
+
+	s.Config.Entrypoint = slices.Clone(entrypoint)
+
+	return nil
 }
 
 // hasLinks reports whether the container has legacy or per-network links.

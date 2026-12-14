@@ -27,41 +27,61 @@ export const FLAG_HELP: readonly string[] = [
 
 const isPair = (flag: string): boolean => flag.includes(' ');
 
-function removeFlag(args: readonly string[], flag: string): string[] {
-  const out: string[] = [];
+/** flagArgs splits "--name value" into its two arguments. */
+const flagArgs = (flag: string): string[] => (isPair(flag) ? flag.split(' ') : [flag]);
 
-  if (isPair(flag)) {
-    const [name = '', value = ''] = flag.split(' ');
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === name && args[i + 1] === value) i++;
-      else out.push(args[i] as string);
+/** addedArgs marks the arguments of args that belong to an addition. */
+function addedArgs(args: readonly string[], add: readonly string[]): boolean[] {
+  const added = args.map(() => false);
+  for (const flag of add) {
+    const run = flagArgs(flag);
+    for (let i = 0; i + run.length <= args.length; i++) {
+      if (run.every((arg, j) => args[i + j] === arg)) run.forEach((_, j) => (added[i + j] = true));
     }
-    return out;
   }
+  return added;
+}
 
-  const byName = flag.startsWith('-') && !flag.includes('=');
+/** removeFlag removes flag from args, except the arguments keep marks. */
+function removeFlag(args: readonly string[], flag: string, keep: readonly boolean[]): string[] {
+  const out: string[] = [];
+  const [name = '', value = ''] = flag.split(' ');
+  const byName = !isPair(flag) && flag.startsWith('-') && !flag.includes('=');
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] as string;
+    const next = args[i + 1];
+    let n = 0;
 
-    if (arg === flag) {
+    if (isPair(flag)) {
+      if (arg === name && next === value) n = 2;
+    } else if (arg === flag) {
       // "--name value": the value goes with its name; a flag after a switch stays.
-      const next = args[i + 1];
-      if (byName && next !== undefined && !next.startsWith('-')) i++;
-      continue;
-    }
-    if (byName && arg.startsWith(`${flag}=`)) continue;
+      n = byName && next !== undefined && !next.startsWith('-') && !keep[i + 1] ? 2 : 1;
+    } else if (byName && arg.startsWith(`${flag}=`)) n = 1;
 
-    out.push(arg);
+    if (n === 0 || keep.slice(i, i + n).includes(true)) out.push(arg);
+    else i += n - 1;
   }
 
   return out;
 }
 
-/** applyFlags returns the command line after an override: the removals, then the additions. */
+/**
+ * applyFlags returns the command line after an override: the removals, then the additions. The removals repeat
+ * until nothing more matches and leave alone the arguments of an addition, so applying it twice changes nothing.
+ */
 export function applyFlags(command: readonly string[], add: readonly string[], remove: readonly string[]): string[] {
   let args = [...command];
-  for (const flag of remove) args = removeFlag(args, flag);
+  // A removal can bring together arguments another one matches.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const flag of remove) {
+      const next = removeFlag(args, flag, addedArgs(args, add));
+      changed ||= next.length !== args.length;
+      args = next;
+    }
+  }
 
   for (const flag of add) {
     if (isPair(flag)) {

@@ -43,6 +43,17 @@ describe('applyFlags', () => {
     expect(applyFlags(['--a=1'], ['--a=1'], ['--a'])).toEqual(['--a=1']);
     expect(applyFlags([], ['--x'], ['--x'])).toEqual(['--x']);
   });
+
+  it.each([
+    [['geth'], ['--verbosity 5', '--http'], ['--verbosity'], ['geth', '--verbosity', '5', '--http']],
+    [[], ['--a x'], ['x'], ['--a', 'x']],
+    [['--n', '--m=1', 'v'], [], ['--n v', '--m=1'], []],
+    [['--n', '--n', 'v', 'v'], [], ['--n v'], []],
+  ])('changes nothing when applied twice: %j add %j remove %j', (command, add, remove, want) => {
+    const once = applyFlags(command, add, remove);
+    expect(once).toEqual(want);
+    expect(applyFlags(once, add, remove)).toEqual(once);
+  });
 });
 
 describe('the flags of a text field', () => {

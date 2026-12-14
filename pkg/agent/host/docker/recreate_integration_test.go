@@ -725,6 +725,62 @@ func TestIntegrationRecreateEntrypoint(t *testing.T) {
 	}
 }
 
+// An empty command runs the entrypoint alone, not the image's default command;
+// without an entrypoint it is refused before anything changes.
+func TestIntegrationRecreateEmptyCommand(t *testing.T) {
+	env.cleanup(t, "empty-cmd")
+
+	ctx := t.Context()
+	r := env.newRuntime(t)
+	withEP, withoutEP := env.repoRef("empty-cmd-ep"), env.repoRef("empty-cmd-plain")
+	epDigest := env.publish(t, withEP, variantEntryOne)
+	plainDigest := env.publish(t, withoutEP, variantOne)
+
+	for _, ref := range []string{withEP, withoutEP} {
+		_, _, err := r.Pull(ctx, ref, nil)
+		require.NoError(t, err)
+	}
+
+	name, plain := env.prefix+"empty-cmd", env.prefix+"empty-cmd-plain"
+
+	for ctr, ref := range map[string]string{name: withEP, plain: withoutEP} {
+		_, err := env.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+			Name: ctr, Config: &container.Config{Image: ref, Cmd: []string{"--old"}},
+		})
+		require.NoError(t, err)
+	}
+
+	empty := &Change{Command: []string{}, SetCommand: true}
+	require.NoError(t, r.Recreate(ctx, name, epDigest, 5*time.Second, false, empty))
+
+	now := env.inspect(t, name)
+	assert.Equal(t, variantEntryOne.Entrypoint, now.Config.Entrypoint)
+	assert.Empty(t, now.Config.Cmd, "not the image's default command")
+	assert.Empty(t, now.Args[len(variantEntryOne.Entrypoint)-1:])
+	assert.Empty(t, observed(t, r, name).Command)
+
+	// A plain recreate keeps it.
+	require.NoError(t, r.Recreate(ctx, name, epDigest, 5*time.Second, false, nil))
+	assert.Empty(t, env.inspect(t, name).Config.Cmd)
+
+	// The next image brings its own entrypoint.
+	next := variantEntryTwo
+	next.Entrypoint = []string{"sh", "-c", loopScript + " # next", "--"}
+	nextDigest := env.publish(t, withEP, next)
+	_, _, err := r.Pull(ctx, withEP, nil)
+	require.NoError(t, err)
+	require.NoError(t, r.Recreate(ctx, name, nextDigest, 5*time.Second, false, nil))
+
+	now = env.inspect(t, name)
+	assert.Equal(t, next.Entrypoint, now.Config.Entrypoint)
+	assert.Empty(t, now.Config.Cmd)
+
+	before := env.inspect(t, plain)
+	err = r.Recreate(ctx, plain, plainDigest, 5*time.Second, false, empty)
+	require.ErrorContains(t, err, "nothing to run")
+	assert.Equal(t, before.ID, env.inspect(t, plain).ID, "a refused recreate changes nothing")
+}
+
 // An override recreate changes image and command, records labels, and restores.
 func TestIntegrationRecreateWithChange(t *testing.T) {
 	env.cleanup(t, "override")

@@ -66,8 +66,9 @@ func Permits(view *View, container string, next, asked *Entry, origin Origin, no
 const overrideClockSlack = time.Minute
 
 // overridable checks that a container may take an entry: only a labelled
-// container with a team may be overridden, image and command line alike. It
-// bounds the controller, the local commands and hand edits alike.
+// container with a team may be overridden, image and command line alike, and
+// a container without entrypoint keeps a command. It bounds the controller,
+// the local commands and hand edits alike.
 func overridable(c *protocol.Container, entry *Entry) error {
 	switch {
 	case entry.Empty():
@@ -76,6 +77,8 @@ func overridable(c *protocol.Container, entry *Entry) error {
 		return fmt.Errorf("container %s cannot be overridden: it has no %s label", c.Name, protocol.LabelKind)
 	case c.Team == "":
 		return fmt.Errorf("container %s cannot be overridden: it has no %s label", c.Name, protocol.LabelTeam)
+	case entry.Image == "" && entry.HasCommand && len(entry.Command) == 0 && c.NoEntrypoint:
+		return fmt.Errorf("container %s has no entrypoint: an empty command leaves nothing to run", c.Name)
 	default:
 		return nil
 	}

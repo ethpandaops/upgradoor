@@ -637,3 +637,86 @@ func TestCreateSpecApply(t *testing.T) {
 		assert.Equal(t, map[string]string{labelOverrideImage: "a/b:c"}, spec.Config.Labels)
 	})
 }
+
+// A replacement without command runs the entrypoint alone: the daemon fills an
+// empty command from the image unless an entrypoint is given.
+func TestCreateSpecBareEntrypoint(t *testing.T) {
+	empty := &Change{Command: []string{}, SetCommand: true}
+	next := testImage()
+	next.Entrypoint = []string{"/entry2"}
+
+	// bare is the spec of a container that runs its image's entrypoint alone.
+	bare := func(t *testing.T) *createSpec {
+		t.Helper()
+
+		old := inspected()
+		old.Config.Entrypoint, old.Config.Cmd = []string{"/entry"}, nil
+
+		spec, err := buildCreateSpec(old, testImage())
+		require.NoError(t, err)
+		require.Equal(t, []string{"/entry"}, spec.Config.Entrypoint)
+
+		return spec
+	}
+
+	t.Run("the image's entrypoint is given", func(t *testing.T) {
+		spec := &createSpec{Config: &container.Config{Cmd: []string{"--old"}}}
+		spec.apply(empty)
+		require.NoError(t, spec.bareEntrypoint(empty, testImage()))
+
+		assert.Equal(t, []string{"/entry"}, spec.Config.Entrypoint)
+		assert.Empty(t, spec.Config.Cmd)
+	})
+
+	t.Run("the container's own entrypoint stays", func(t *testing.T) {
+		spec := &createSpec{Config: &container.Config{Entrypoint: []string{"/own"}}}
+		require.NoError(t, spec.bareEntrypoint(empty, next))
+		assert.Equal(t, []string{"/own"}, spec.Config.Entrypoint)
+
+		require.NoError(t, spec.bareEntrypoint(&Change{}, next))
+		assert.Equal(t, []string{"/own"}, spec.Config.Entrypoint)
+	})
+
+	t.Run("the old image's entrypoint gives way to the new image's", func(t *testing.T) {
+		for _, change := range []*Change{{}, empty} {
+			spec := bare(t)
+			spec.apply(change)
+			require.NoError(t, spec.bareEntrypoint(change, next))
+
+			assert.Equal(t, []string{"/entry2"}, spec.Config.Entrypoint)
+			assert.Empty(t, spec.Config.Cmd)
+		}
+	})
+
+	t.Run("with a command again the image decides the entrypoint", func(t *testing.T) {
+		change := &Change{Command: []string{"--a"}, SetCommand: true}
+		spec := bare(t)
+		spec.apply(change)
+		require.NoError(t, spec.bareEntrypoint(change, next))
+
+		assert.Nil(t, spec.Config.Entrypoint)
+		assert.Equal(t, []string{"--a"}, spec.Config.Cmd)
+	})
+
+	t.Run("without an entrypoint it is refused", func(t *testing.T) {
+		img := testImage()
+		img.Entrypoint = nil
+
+		spec := &createSpec{Config: &container.Config{}}
+		require.ErrorContains(t, spec.bareEntrypoint(empty, img), "nothing to run")
+
+		spec = &createSpec{Config: &container.Config{Entrypoint: []string{""}}}
+		require.ErrorContains(t, spec.bareEntrypoint(empty, testImage()), "nothing to run")
+
+		require.ErrorContains(t, bare(t).bareEntrypoint(&Change{}, img), "nothing to run")
+	})
+
+	t.Run("a command or no change of it changes nothing", func(t *testing.T) {
+		for _, change := range []*Change{{}, {Command: []string{"--a"}, SetCommand: true}} {
+			spec := &createSpec{Config: &container.Config{}}
+			spec.apply(change)
+			require.NoError(t, spec.bareEntrypoint(change, testImage()))
+			assert.Nil(t, spec.Config.Entrypoint)
+		}
+	})
+}

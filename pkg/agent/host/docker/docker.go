@@ -129,7 +129,9 @@ type Change struct {
 	// Image is the replacement's image reference, against which the digest
 	// is verified; empty keeps the container's own.
 	Image string
-	// Command replaces the arguments after the entrypoint when SetCommand.
+	// Command replaces the arguments after the entrypoint when SetCommand;
+	// an empty one runs the entrypoint alone, and is refused for a container
+	// without entrypoint.
 	Command    []string
 	SetCommand bool
 	// Base, when SetBase, replaces the override labels; nil removes them.
@@ -352,6 +354,7 @@ func (r *dockerRuntime) describe(
 	if ctr.Config != nil {
 		out.Image = ctr.Config.Image
 		out.Command = slices.Clone(ctr.Config.Cmd)
+		out.NoEntrypoint = len(ctr.Config.Entrypoint) == 0
 		out.Base = baseFromLabels(ctr.Config.Labels)
 
 		// Raw; plan.Classify interprets them.
