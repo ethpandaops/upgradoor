@@ -763,8 +763,20 @@ func TestIntegrationRecreateEmptyCommand(t *testing.T) {
 	require.NoError(t, r.Recreate(ctx, name, epDigest, 5*time.Second, false, nil))
 	assert.Empty(t, env.inspect(t, name).Config.Cmd)
 
+	// The next image brings its own entrypoint.
+	next := variantEntryTwo
+	next.Entrypoint = []string{"sh", "-c", loopScript + " # next", "--"}
+	nextDigest := env.publish(t, withEP, next)
+	_, _, err := r.Pull(ctx, withEP, nil)
+	require.NoError(t, err)
+	require.NoError(t, r.Recreate(ctx, name, nextDigest, 5*time.Second, false, nil))
+
+	now = env.inspect(t, name)
+	assert.Equal(t, next.Entrypoint, now.Config.Entrypoint)
+	assert.Empty(t, now.Config.Cmd)
+
 	before := env.inspect(t, plain)
-	err := r.Recreate(ctx, plain, plainDigest, 5*time.Second, false, empty)
+	err = r.Recreate(ctx, plain, plainDigest, 5*time.Second, false, empty)
 	require.ErrorContains(t, err, "nothing to run")
 	assert.Equal(t, before.ID, env.inspect(t, plain).ID, "a refused recreate changes nothing")
 }

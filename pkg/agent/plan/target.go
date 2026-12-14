@@ -124,9 +124,10 @@ func created(c *protocol.Container) (image string, command []string) {
 }
 
 // defaultCommand is the command line a container runs without an override:
-// the deployed one, else the one it was created with.
+// the deployed one, else the one it was created with. An empty deployed
+// command names none, as it does for Docker: the container keeps its own.
 func defaultCommand(deployed *Deployed, c *protocol.Container) []string {
-	if deployed != nil && deployed.HasCommand {
+	if deployed != nil && deployed.HasCommand && len(deployed.Command) > 0 {
 		return deployed.Command
 	}
 

@@ -342,6 +342,7 @@ func (r *dockerRuntime) describe(
 	if ctr.Config != nil {
 		out.Image = ctr.Config.Image
 		out.Command = slices.Clone(ctr.Config.Cmd)
+		out.NoEntrypoint = len(ctr.Config.Entrypoint) == 0
 		out.Base = baseFromLabels(ctr.Config.Labels)
 
 		// Raw; plan.Classify interprets them.

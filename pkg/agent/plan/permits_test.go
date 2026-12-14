@@ -15,6 +15,9 @@ import (
 func TestOverridable(t *testing.T) {
 	image := &Entry{Image: "ethpandaops/geth:fix"}
 	flags := &Entry{Command: []string{"--verbosity=4"}, HasCommand: true}
+	bare := &Entry{HasCommand: true}
+	bareOnImage := &Entry{Image: "ethpandaops/geth:fix", HasCommand: true}
+	plain := protocol.Container{Kind: protocol.KindEL, Team: "geth", NoEntrypoint: true}
 
 	for _, tc := range []struct {
 		name  string
@@ -27,6 +30,10 @@ func TestOverridable(t *testing.T) {
 		{"no team", protocol.Container{Kind: "snooper-el"}, image, "no " + protocol.LabelTeam + " label"},
 		{"no team takes an empty entry", protocol.Container{Kind: "snooper-el"}, &Entry{}, ""},
 		{"unlabelled", protocol.Container{}, flags, "no " + protocol.LabelKind + " label"},
+		{"an entrypoint runs without command", protocol.Container{Kind: protocol.KindEL, Team: "geth"}, bare, ""},
+		{"no entrypoint, no command", plain, bare, "nothing to run"},
+		{"no entrypoint takes flags", plain, flags, ""},
+		{"another image may bring an entrypoint", plain, bareOnImage, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.c.Name = "geth"

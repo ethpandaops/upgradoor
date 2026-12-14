@@ -361,6 +361,9 @@ type Container struct {
 	// Linked is true for a container created with links (--link), which a
 	// recreate cannot keep. Not part of the wire format.
 	Linked bool `json:"-"`
+	// NoEntrypoint is true for a container that runs its command alone, with
+	// no entrypoint of its own or of its image. Not part of the wire format.
+	NoEntrypoint bool `json:"-"`
 	// PID is the host PID of the running container's first process, zero
 	// when it is not running. Not part of the wire format.
 	PID int `json:"-"`

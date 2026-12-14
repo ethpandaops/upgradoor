@@ -184,6 +184,19 @@ func TestTargetOfSpec(t *testing.T) {
 	got = tgt(plain, running("ethpandaops/geth:v1", "--nat=extip:10.0.0.1"), nil)
 	assert.True(t, got.Spec)
 	assert.False(t, got.Flags)
+
+	// An empty deployed command names none either.
+	empty := &Deployed{Image: "ethpandaops/geth:v2", Command: []string{}, HasCommand: true}
+	got = tgt(empty, running("ethpandaops/geth:v2", "--default"), nil)
+	assert.True(t, got.InSync)
+	assert.Equal(t, []string{"--default"}, got.Command)
+
+	// A container without entrypoint keeps its command: the entry is refused.
+	bare := running("ethpandaops/geth:v2", "--http", "--syncmode=full")
+	bare.NoEntrypoint = true
+	got = tgt(m, bare, &Entry{HasCommand: true})
+	assert.Contains(t, got.Refused, "nothing to run")
+	assert.True(t, got.InSync)
 }
 
 // Hosts making the same change share the spec key, whatever their per-host values.
