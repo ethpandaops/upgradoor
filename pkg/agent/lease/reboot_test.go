@@ -2,6 +2,8 @@ package lease
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,6 +104,64 @@ func TestRebootThatNeverHappensFails(t *testing.T) {
 	assert.Equal(t, []string{"start geth", "start teku", "start validator"}, e.host.Calls()[callsBefore:])
 	assert.Equal(t, "boot", e.host.BootID())
 	e.assertAllRunning()
+}
+
+func TestRefusedRebootIsRetried(t *testing.T) {
+	t.Parallel()
+
+	denied := errors.New("Call to Reboot failed: Access denied")
+
+	for _, tc := range []struct {
+		name string
+		// refused is how many reboot calls the host refuses.
+		refused int
+		calls   int
+		phase   protocol.Phase
+	}{
+		{name: "goes through on a retry", refused: 2, calls: 3, phase: protocol.PhaseRebooting},
+		{name: "fails after the last retry", refused: 10, calls: 4, phase: protocol.PhaseFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sc := agenttest.BaseScenario()
+			sc.RebootRequired = true
+
+			e := newEnv(t, sc)
+			e.host.SetInertReboot(true)
+			e.host.Fail("reboot", denied)
+
+			var calls atomic.Int32
+
+			e.host.OnCall(func(call string) {
+				if call == "reboot" && int(calls.Add(1)) == tc.refused {
+					e.host.Fail("reboot", nil)
+				}
+			})
+
+			r, ok := e.start(t.Context()).(*runner)
+			require.True(t, ok)
+
+			r.rebootBackoff = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+
+			e.grant("lease-reboot", agenttest.RebootNeed())
+
+			if tc.phase == protocol.PhaseFailed {
+				op := e.awaitFinished("lease-reboot")
+				assert.Equal(t, protocol.PhaseFailed, op.Phase)
+				assert.Contains(t, op.Error, "Access denied")
+				assert.Equal(t, protocol.StepFailed, stepOf(t, op, protocol.RebootNeedID).Status)
+				e.assertAllRunning()
+			} else {
+				e.awaitPhase("lease-reboot", protocol.PhaseRebooting)
+				require.Eventually(t, func() bool { return int(calls.Load()) == tc.calls },
+					time.Second, time.Millisecond)
+				assert.Equal(t, protocol.PhaseRebooting, r.Current().Operation.Phase)
+			}
+
+			assert.Equal(t, tc.calls, int(calls.Load()))
+		})
+	}
 }
 
 // The restore hook runs once, after the host is back from the reboot.

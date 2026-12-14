@@ -25,21 +25,10 @@ const (
 	sshLoginsFile = "ssh-logins.json"
 	// sshReadInterval is the shortest time between two reads of the journal.
 	sshReadInterval = 10 * time.Second
-	// sshReadWindow is the first time span one journalctl call reads; it
-	// doubles while a read returns few entries and halves after many, so
-	// the output stays small on a host that sees many sshd lines.
-	// of a host that sees many sshd lines stays small.
-	sshReadWindow = time.Hour
-	// sshReadWindows bounds the calls of one read: a long backlog is read
-	// over several cycles.
-	sshReadWindows = 24
-	// sshWindowMin and sshWindowMax bound the span of one read.
-	sshWindowMin = 5 * time.Minute
-	sshWindowMax = 30 * 24 * time.Hour
-	// sshFewEntries and sshManyEntries are what a read returns that
-	// doubles or halves the span.
-	sshFewEntries  = 2000
-	sshManyEntries = 20000
+	// sshReadPieces bounds the journalctl calls of one read. A call returns
+	// a bounded piece of the journal and the next continues after it, so a
+	// long backlog is read over several cycles.
+	sshReadPieces = 8
 	// sshReadTimeout bounds one journalctl call.
 	sshReadTimeout = 30 * time.Second
 	// sshSaveInterval is the longest time the history goes unsaved while
@@ -58,8 +47,6 @@ type sshLogins struct {
 	path string
 	// interval is the shortest time between two reads of the journal.
 	interval time.Duration
-	// window is the span of the next read.
-	window time.Duration
 
 	// history is nil until the first read, and while the section is off.
 	history *logins.History
@@ -91,7 +78,6 @@ func newSSHLogins(log logrus.FieldLogger, cfg *logins.Config, h host.Host, state
 	return &sshLogins{
 		log: log.WithField("component", "ssh-logins"), cfg: cfg, host: h, now: now,
 		path: filepath.Join(stateDir, sshLoginsFile), interval: sshReadInterval,
-		window: sshReadWindow,
 	}
 }
 
@@ -123,30 +109,25 @@ func (s *sshLogins) collect(ctx context.Context, boot string) {
 	lookup := s.lookup()
 	readErr := ""
 
-	for range sshReadWindows {
-		until := minTime(now, h.ReadTo.Add(s.window))
+	for range sshReadPieces {
+		entries, more, err := s.read(ctx, h.Cursor, h.ReadTo, now)
+		if err == nil && more && len(entries) == 0 {
+			err = errors.New("journal: a piece of the journal holds no entry")
+		}
 
-		entries, err := s.read(ctx, h.Cursor, h.ReadTo, until)
 		if err != nil {
 			readErr = err.Error()
 
 			break
 		}
 
-		switch {
-		case len(entries) < sshFewEntries:
-			s.window = min(2*s.window, sshWindowMax)
-		case len(entries) > sshManyEntries:
-			s.window = max(s.window/2, sshWindowMin)
-		}
+		h.Apply(entries, lookup, s.cfg.IgnoresKey)
 
-		h.Apply(entries, lookup)
+		if !more {
+			if h.ReadTo.Before(now) {
+				h.ReadTo = now
+			}
 
-		if h.ReadTo.Before(until) {
-			h.ReadTo = until
-		}
-
-		if !until.Before(now) {
 			break
 		}
 	}
@@ -169,22 +150,27 @@ func (s *sshLogins) collect(ctx context.Context, boot string) {
 	s.save(now)
 }
 
-// read reads one window of the journal; a cursor the journal refuses is
-// dropped, so the next read starts from the time read up to.
-func (s *sshLogins) read(ctx context.Context, cursor string, since, until time.Time) ([]logins.Entry, error) {
+// read reads the next piece of the journal up to until; more says that
+// entries follow it. A cursor the journal refuses is dropped, so the next
+// read starts from the time read up to.
+func (s *sshLogins) read(
+	ctx context.Context, cursor string, since, until time.Time,
+) (entries []logins.Entry, more bool, err error) {
 	cctx, cancel := context.WithTimeout(ctx, sshReadTimeout)
 	defer cancel()
 
-	raw, err := s.host.SSHJournal(cctx, cursor, since, until)
+	raw, more, err := s.host.SSHJournal(cctx, cursor, since, until)
 	if err != nil {
 		if cursor != "" && ctx.Err() == nil {
 			s.history.Cursor = ""
 		}
 
-		return nil, err
+		return nil, false, err
 	}
 
-	return logins.ParseJournal(raw)
+	entries, err = logins.ParseJournal(raw)
+
+	return entries, more, err
 }
 
 // report is what the next request carries: the features and the history,
@@ -358,12 +344,4 @@ func writeAtomic(path string, v any) error {
 	}
 
 	return nil
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-
-	return b
 }

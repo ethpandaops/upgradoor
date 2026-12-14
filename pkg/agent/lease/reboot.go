@@ -16,6 +16,10 @@ const (
 	rebootGrace = 5 * time.Minute
 )
 
+// defaultRebootBackoff are the pauses before the retries of a refused reboot
+// call; their number is the number of retries.
+var defaultRebootBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
+
 // reboot persists the rebooting phase, then issues the reboot, and reports
 // whether it was issued. A cancel written before the phase wins.
 func (o *operation) reboot(ctx context.Context) bool {
@@ -78,12 +82,7 @@ func (o *operation) reboot(ctx context.Context) bool {
 	o.r.deps.Notify()
 	o.log.Warn("rebooting the host")
 
-	cctx, cancel := context.WithTimeout(ctx, rebootTimeout)
-	err = o.r.deps.Host.Reboot(cctx)
-
-	cancel()
-
-	if err != nil {
+	if err = o.issueReboot(ctx); err != nil {
 		msg := fmt.Sprintf("reboot: %v", err)
 
 		o.fail(msg)
@@ -93,6 +92,41 @@ func (o *operation) reboot(ctx context.Context) bool {
 	}
 
 	return true
+}
+
+// issueReboot calls the reboot, again after a pause while the host refuses
+// it (an overloaded host can answer "Access denied"), and returns the last
+// error.
+func (o *operation) issueReboot(ctx context.Context) error {
+	for attempt := 0; ; attempt++ {
+		cctx, cancel := context.WithTimeout(ctx, rebootTimeout)
+		err := o.r.deps.Host.Reboot(cctx)
+
+		cancel()
+
+		if err == nil && attempt > 0 {
+			// The grace of awaitReboot counts from the call that went through.
+			if upErr := o.r.st.update(func(c *content) {
+				if c.Current != nil {
+					c.Current.RebootIssuedAt = o.now()
+				}
+			}); upErr != nil {
+				o.log.WithError(upErr).Warn("cannot persist the time of the reboot")
+			}
+		}
+
+		if err == nil || attempt >= len(o.r.rebootBackoff) || ctx.Err() != nil {
+			return err
+		}
+
+		pause := o.r.rebootBackoff[attempt]
+
+		o.log.WithError(err).WithField("retryIn", pause).Warn("the reboot call failed; trying again")
+
+		if !sleep(ctx, pause) {
+			return err
+		}
+	}
 }
 
 // awaitReboot waits until the boot id changes; unchanged rebootGrace after

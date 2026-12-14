@@ -24,7 +24,7 @@ func (o *operation) drain(ctx context.Context) {
 		}
 
 		timeout := o.stopTimeout(name)
-		o.log.WithFields(logrus.Fields{"container": name, "timeout": timeout}).
+		o.log.WithFields(logrus.Fields{keyContainer: name, "timeout": timeout}).
 			Info("stopping container ahead of the reboot")
 
 		cctx, cancel := context.WithTimeout(ctx, timeout+stopGrace)

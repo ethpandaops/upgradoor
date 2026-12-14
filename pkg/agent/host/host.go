@@ -64,7 +64,9 @@ type Host interface {
 	Rescan(ctx context.Context) (System, error)
 	// SSHJournal reads the sshd entries of the journal (journalctl JSON
 	// lines) after cursor, or from since when cursor is empty, up to until.
-	SSHJournal(ctx context.Context, cursor string, since, until time.Time) ([]byte, error)
+	// more: the output was cut after its first lines, the rest follows the
+	// cursor of the last.
+	SSHJournal(ctx context.Context, cursor string, since, until time.Time) (out []byte, more bool, err error)
 	// SSHAlive reports whether pid is a running sshd process.
 	SSHAlive(pid int) bool
 
@@ -176,7 +178,9 @@ func (m *machine) Rescan(ctx context.Context) (System, error) {
 }
 
 // SSHJournal implements Host.
-func (m *machine) SSHJournal(ctx context.Context, cursor string, since, until time.Time) ([]byte, error) {
+func (m *machine) SSHJournal(
+	ctx context.Context, cursor string, since, until time.Time,
+) (out []byte, more bool, err error) {
 	return m.system.SSHJournal(ctx, cursor, since, until)
 }
 

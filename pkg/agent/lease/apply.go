@@ -119,7 +119,7 @@ func (o *operation) applyImages(ctx context.Context) {
 // the pulling phase made local, before it stops anything.
 func (o *operation) recreate(ctx context.Context, task *plan.Recreate) {
 	name := task.Container
-	log := o.log.WithFields(logrus.Fields{"container": name, "digest": task.Digest})
+	log := o.log.WithFields(logrus.Fields{keyContainer: name, "digest": task.Digest})
 
 	list, err := o.containers(ctx)
 	if err != nil {
@@ -171,6 +171,13 @@ func (o *operation) recreate(ctx context.Context, task *plan.Recreate) {
 			o.touch([]string{name})
 		}
 
+		o.apply(func(c *content) {
+			if c.Current.Recreated == nil {
+				c.Current.Recreated = make(map[string][]string, len(o.lp.Recreates))
+			}
+
+			c.Current.Recreated[name] = slices.Clone(task.IDs)
+		})
 		o.setSteps(task.IDs, protocol.StepDone, "")
 	case errors.Is(err, host.ErrDigestMismatch):
 		// Nothing was stopped: the mark set for this call alone goes.

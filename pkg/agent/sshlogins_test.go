@@ -157,6 +157,46 @@ func TestSSHLoginsQueueAndAck(t *testing.T) {
 	assert.Nil(t, report)
 }
 
+// A journal with more entries than one read returns is read in pieces, over
+// several cycles, without leaving out or repeating an entry.
+func TestSSHLoginsReadInPieces(t *testing.T) {
+	t.Parallel()
+
+	h, err := agenttest.NewHost(agenttest.BaseScenario())
+	require.NoError(t, err)
+
+	const sessions = 20
+
+	now := time.Now().UTC()
+
+	for i := range sessions {
+		start := now.Add(time.Duration(i-sessions-1) * time.Hour)
+		h.SetSSHJournal(sshSession(t, 2*i+1, 100+i, start, start.Add(time.Minute))...)
+	}
+
+	// Three lines a piece: a piece ends between a login and its logout.
+	h.SetSSHJournalBatch(3)
+
+	s := newTestSSHLogins(t, h, func() time.Time { return now })
+
+	s.collect(t.Context(), sshTestBoot)
+	assert.Empty(t, s.readErr)
+	assert.Equal(t, fmt.Sprintf("s=abc;i=%x", 3*sshReadPieces), s.history.Cursor, "one cycle reads its pieces")
+	assert.True(t, s.history.ReadTo.Before(now), "the rest of the journal is not skipped")
+	require.Len(t, s.history.Closed, 3*sshReadPieces/2)
+
+	s.collect(t.Context(), sshTestBoot)
+	assert.Empty(t, s.readErr)
+	assert.Equal(t, now, s.history.ReadTo)
+	require.Len(t, s.history.Closed, sessions)
+	assert.Empty(t, s.history.Sessions)
+
+	for i := range s.history.Closed {
+		assert.Equal(t, 1, s.history.Closed[i].Sessions)
+		assert.Equal(t, time.Minute.Milliseconds(), s.history.Closed[i].TotalMillis)
+	}
+}
+
 // The key map is read again when it changes; a login keeps the owner its
 // key had at login time.
 func TestSSHLoginsKeyMap(t *testing.T) {

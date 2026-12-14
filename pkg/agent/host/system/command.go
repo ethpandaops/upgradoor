@@ -56,6 +56,9 @@ var errCommandNotAllowed = errors.New("system: command not allowed")
 type commandRunner interface {
 	// Run runs one of the fixed programs.
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+	// RunHead runs one of the fixed programs and stops it once it wrote
+	// limit bytes: out is then the complete lines of those, and more is true.
+	RunHead(ctx context.Context, limit int, name string, args ...string) (out []byte, more bool, err error)
 	// Exec runs a configured command: argv[0] is the program's path.
 	Exec(ctx context.Context, argv []string) ([]byte, error)
 }
@@ -115,21 +118,30 @@ type execRunner struct{}
 var _ commandRunner = execRunner{}
 
 // Run implements commandRunner.
-func (execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+func (r execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, _, err := r.RunHead(ctx, 0, name, args...)
+
+	return out, err
+}
+
+// RunHead implements commandRunner; without a limit it is Run.
+func (execRunner) RunHead(
+	ctx context.Context, limit int, name string, args ...string,
+) (out []byte, more bool, err error) {
 	fail := func(err error) *commandError {
 		return &commandError{Name: name, Args: args, ExitCode: -1, Err: err}
 	}
 
 	if !commandAllowed(name, args) {
-		return nil, fail(errCommandNotAllowed)
+		return nil, false, fail(errCommandNotAllowed)
 	}
 
 	path, err := lookupCommand(name)
 	if err != nil {
-		return nil, fail(err)
+		return nil, false, fail(err)
 	}
 
-	return execute(ctx, path, name, args)
+	return execute(ctx, path, name, args, limit)
 }
 
 // Exec implements commandRunner.
@@ -138,25 +150,35 @@ func (execRunner) Exec(ctx context.Context, argv []string) ([]byte, error) {
 		return nil, &commandError{Name: strings.Join(argv, " "), ExitCode: -1, Err: errCommandNotAllowed}
 	}
 
-	return execute(ctx, argv[0], argv[0], argv[1:])
+	out, _, err := execute(ctx, argv[0], argv[0], argv[1:], 0)
+
+	return out, err
 }
 
-// execute runs the program at path; name and args are for the error.
-func execute(ctx context.Context, path, name string, args []string) ([]byte, error) {
+// execute runs the program at path; name and args are for the error. With
+// head above zero the program is stopped once it wrote head bytes, and the
+// complete lines of those are returned with more set.
+func execute(
+	ctx context.Context, path, name string, args []string, head int,
+) (out []byte, more bool, err error) {
 	fail := func(err error) *commandError {
 		return &commandError{Name: name, Args: args, ExitCode: -1, Err: err}
 	}
 
-	if err := ctx.Err(); err != nil {
-		return nil, fail(err)
+	if err = ctx.Err(); err != nil {
+		return nil, false, fail(err)
 	}
+
+	cctx, stop := context.WithCancel(ctx)
+	defer stop()
 
 	var (
 		stdout   = &cappedBuffer{limit: maxCommandStdout}
+		first    = &headBuffer{limit: head, stop: stop}
 		combined = &tailBuffer{limit: maxCommandErrorOutput}
 	)
 
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := exec.CommandContext(cctx, path, args...)
 	cmd.Env = commandEnv
 	cmd.Stdout = &teeWriter{stdout, combined}
 	cmd.Stderr = combined
@@ -165,7 +187,25 @@ func execute(ctx context.Context, path, name string, args []string) ([]byte, err
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 
-	if err := cmd.Run(); err != nil {
+	if head > 0 {
+		cmd.Stdout = first
+	}
+
+	err = cmd.Run()
+
+	// Stopped on purpose: how the program ended does not matter.
+	if first.full && ctx.Err() == nil {
+		out = first.buf.Bytes()
+
+		end := bytes.LastIndexByte(out, '\n')
+		if end < 0 {
+			return nil, false, fail(fmt.Errorf("a line of the output exceeds %d bytes", head))
+		}
+
+		return out[:end+1], true, nil
+	}
+
+	if err != nil {
 		cerr := fail(err)
 		cerr.Output = combined.String()
 
@@ -182,14 +222,18 @@ func execute(ctx context.Context, path, name string, args []string) ([]byte, err
 			cerr.Err = fmt.Errorf("%w (%w)", ctxErr, err)
 		}
 
-		return nil, cerr
+		return nil, false, cerr
+	}
+
+	if head > 0 {
+		return first.buf.Bytes(), false, nil
 	}
 
 	if stdout.truncated {
-		return nil, fail(fmt.Errorf("output exceeds %d bytes", maxCommandStdout))
+		return nil, false, fail(fmt.Errorf("output exceeds %d bytes", maxCommandStdout))
 	}
 
-	return stdout.buf.Bytes(), nil
+	return stdout.buf.Bytes(), false, nil
 }
 
 // lookupCommand finds one of the fixed programs in the fixed directories.
@@ -224,6 +268,31 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	}
 
 	return len(p), nil
+}
+
+// errHeadFull ends the copy of a program's output into a full headBuffer.
+var errHeadFull = errors.New("head is full")
+
+// headBuffer stores the first limit bytes; more than that sets full, calls
+// stop and fails the write, which ends the program that writes.
+type headBuffer struct {
+	buf   bytes.Buffer
+	limit int
+	full  bool
+	stop  func()
+}
+
+func (b *headBuffer) Write(p []byte) (int, error) {
+	room := max(b.limit-b.buf.Len(), 0)
+	if room >= len(p) {
+		return b.buf.Write(p)
+	}
+
+	b.buf.Write(p[:room])
+	b.full = true
+	b.stop()
+
+	return room, errHeadFull
 }
 
 // tailBuffer keeps the last limit bytes written to it; locked because stdout

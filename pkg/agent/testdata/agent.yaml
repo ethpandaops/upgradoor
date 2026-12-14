@@ -48,3 +48,5 @@ sshLogins:
   enabled: true
   backlog: 48h
   keyMap: /etc/upgradoor/test-ssh-keys.json
+  ignoreKeys:
+    - SHA256:PIVpPQL34ZOi+Stv5JaVVcp1lrNzt/o/mfpzDa/OUig

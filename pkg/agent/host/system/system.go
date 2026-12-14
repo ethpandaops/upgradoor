@@ -44,7 +44,9 @@ type System interface {
 	Rescan(ctx context.Context) (Status, error)
 	// SSHJournal reads the sshd entries of the journal as journalctl's JSON
 	// lines: after cursor, or from since when cursor is empty, up to until.
-	SSHJournal(ctx context.Context, cursor string, since, until time.Time) ([]byte, error)
+	// more: the output was cut after its first lines, the rest follows the
+	// cursor of the last.
+	SSHJournal(ctx context.Context, cursor string, since, until time.Time) (out []byte, more bool, err error)
 	// SSHAlive reports whether pid is a running sshd process.
 	SSHAlive(pid int) bool
 }

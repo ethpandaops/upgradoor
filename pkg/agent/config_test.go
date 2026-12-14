@@ -79,6 +79,7 @@ func TestLoadConfigReadsEveryKey(t *testing.T) {
 		Verify: lease.Config{Window: 30 * time.Second, Timeout: 5 * time.Minute},
 		SSHLogins: logins.Config{
 			Enabled: true, Backlog: 48 * time.Hour, KeyMap: "/etc/upgradoor/test-ssh-keys.json",
+			IgnoreKeys: []string{"SHA256:PIVpPQL34ZOi+Stv5JaVVcp1lrNzt/o/mfpzDa/OUig"},
 		},
 	}, cfg)
 }
@@ -142,6 +143,7 @@ func TestLoadConfigRefusesWhatItDoesNotKnow(t *testing.T) {
 		"a role that is no name":      {head + "roles: [a/b]\n", "roles"},
 		"a relative key map":          {head + "sshLogins:\n  keyMap: keys.json\n", "sshLogins.keyMap"},
 		"an unknown sshLogins key":    {head + "sshLogins:\n  users: [devops]\n", "not found"},
+		"an ignored key that is none": {head + "sshLogins:\n  ignoreKeys: [devops]\n", "sshLogins.ignoreKeys"},
 		"roll without docker":         {head + noDocker + "verbs: [roll]\n", "verbs: roll not allowed without Docker"},
 		"defaultPolicy roll without docker": {head + noDocker + "defaultPolicy: roll\n",
 			"defaultPolicy: roll not allowed without Docker"},
