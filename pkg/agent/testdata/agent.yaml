@@ -41,6 +41,8 @@ probes:
 commands:
   upgradePackages: [/usr/bin/sudo, -n, /usr/local/lib/upgradoor/upgrade-packages]
   reboot: [/usr/bin/sudo, -n, /usr/bin/systemctl, reboot]
+statusFiles:
+  deployer: /var/lib/deployer/status.json
 verify:
   window: 30s
   timeout: 5m

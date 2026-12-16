@@ -208,6 +208,7 @@ func TestSyncReportsTheHost(t *testing.T) {
 	})
 	e.host.SetBusy(protocol.BusyState{Name: "snapshot", Busy: true, Reason: "running", Scope: protocol.BusyScopeGroup})
 	e.host.SetChecks(protocol.CheckResult{Name: "api", Healthy: true})
+	e.host.SetStatusFiles(protocol.StatusFile{Name: "applier", Content: []byte(`{"phase":"idle"}`)})
 	e.start()
 
 	req := e.ctrl.Await("registry checks", func(req *protocol.SyncRequest) bool {
@@ -238,6 +239,7 @@ func TestSyncReportsTheHost(t *testing.T) {
 		{Name: "snapshot", Busy: true, Reason: "running", Scope: protocol.BusyScopeGroup},
 	}, req.Busy)
 	assert.Equal(t, []protocol.CheckResult{{Name: "api", Healthy: true}}, req.Checks)
+	assert.Equal(t, []protocol.StatusFile{{Name: "applier", Content: []byte(`{"phase":"idle"}`)}}, req.StatusFiles)
 
 	geth := agenttest.ContainerOf(t, &req, "geth")
 	require.NotNil(t, geth.Stats)

@@ -202,6 +202,9 @@ type HostSummary struct {
 	// Plan.Busy.
 	Busy   []protocol.BusyState   `json:"busy,omitempty"`
 	Checks []protocol.CheckResult `json:"checks,omitempty"`
+	// StatusFiles are the host's status files as it reports them; absent
+	// without the full view of the host.
+	StatusFiles []protocol.StatusFile `json:"statusFiles,omitempty"`
 
 	// Plan is the scheduler's view: slot state, attesting validators,
 	// waiting and busy reason.

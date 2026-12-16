@@ -931,7 +931,10 @@ func TestHostDetailsFeature(t *testing.T) {
 		full := provider.Grant(t, "+upgradoor:details:audit")
 
 		raw := read("/api/v1/hosts/lighthouse-geth-1", full)
-		snapshotter := []string{controllertest.SecretBusyError, controllertest.SecretCheckError}
+		snapshotter := []string{
+			controllertest.SecretBusyError, controllertest.SecretCheckError,
+			controllertest.SecretStatusContent, controllertest.SecretStatusError,
+		}
 
 		for _, secret := range controllertest.HostDetailSecrets {
 			if secret != controllertest.SecretBootID && secret != controllertest.SecretAddr6 &&

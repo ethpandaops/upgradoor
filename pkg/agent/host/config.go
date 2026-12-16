@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -31,6 +32,9 @@ type Config struct {
 	Busy []BusyCheck `yaml:"busy"`
 	// Checks are the health checks by name.
 	Checks map[string]Check `yaml:"checks"`
+	// StatusFiles are the status files by name: absolute paths of small
+	// JSON objects that the agent forwards to the controller as they are.
+	StatusFiles map[string]string `yaml:"statusFiles"`
 }
 
 // BusyCheck is one entry of the busy section: a command that exits 0 while
@@ -84,7 +88,7 @@ func (c *Config) ApplyDefaults() {
 }
 
 // Validate checks the docker section, the probes, the commands, the busy
-// checks and the health checks.
+// checks, the health checks and the status files.
 func (c *Config) Validate() error {
 	if err := c.Docker.Validate(); err != nil {
 		return err
@@ -102,7 +106,11 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	return c.validateChecks()
+	if err := c.validateChecks(); err != nil {
+		return err
+	}
+
+	return c.validateStatusFiles()
 }
 
 func (c *Config) validateBusy() error {
@@ -151,6 +159,24 @@ func (c *Config) validateChecks() error {
 		ch := c.Checks[name]
 		if err := ch.validate(); err != nil {
 			return fmt.Errorf("checks: %s: %w", name, err)
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) validateStatusFiles() error {
+	if len(c.StatusFiles) > protocol.MaxStatusFiles {
+		return fmt.Errorf("statusFiles: %d entries, at most %d", len(c.StatusFiles), protocol.MaxStatusFiles)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(c.StatusFiles)) {
+		if !protocol.ValidActionName(name) {
+			return fmt.Errorf("statusFiles: %q is not a name ([a-z0-9][a-z0-9_-]{0,62})", name)
+		}
+
+		if path := c.StatusFiles[name]; !filepath.IsAbs(path) || filepath.Clean(path) != path {
+			return fmt.Errorf("statusFiles: %s: %q is not a clean absolute path", name, path)
 		}
 	}
 

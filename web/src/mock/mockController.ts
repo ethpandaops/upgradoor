@@ -1620,6 +1620,7 @@ export class MockController {
       needs: host.needs,
       ...(host.busy ? { busy: host.busy } : {}),
       ...(host.checks ? { checks: host.checks } : {}),
+      ...(host.statusFiles && whole ? { statusFiles: host.statusFiles } : {}),
       plan: plan.hosts?.[host.name] ?? host.plan,
     };
   }

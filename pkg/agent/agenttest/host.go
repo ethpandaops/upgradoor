@@ -74,6 +74,7 @@ type Host struct {
 	scripts  map[string]actionScript
 	busy     []protocol.BusyState
 	checks   []protocol.CheckResult
+	status   []protocol.StatusFile
 	resolves int
 	// remote, when set, is asked for a tag's digest by every pull.
 	remote func(ctx context.Context, ref string) (string, error)
@@ -680,6 +681,22 @@ func (h *Host) SetChecks(results ...protocol.CheckResult) {
 	defer h.mu.Unlock()
 
 	h.checks = slices.Clone(results)
+}
+
+// StatusFiles implements host.Host: what SetStatusFiles set.
+func (h *Host) StatusFiles() []protocol.StatusFile {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Clone(h.status)
+}
+
+// SetStatusFiles sets what StatusFiles returns.
+func (h *Host) SetStatusFiles(files ...protocol.StatusFile) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.status = slices.Clone(files)
 }
 
 // Rescan implements host.Host (op "rescan", call "rescan").

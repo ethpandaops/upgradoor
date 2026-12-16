@@ -183,6 +183,13 @@ func TestRecordSyncConfirms(t *testing.T) {
 			assert.Equal(t, used.Resources, res.Host.Status.Resources)
 			assert.Equal(t, used.Containers[0].Stats, res.Host.Status.Containers[0].Stats)
 
+			// The status files: stored, but not a change.
+			files := testRequest(imageNeed("a"))
+			files.StatusFiles = []protocol.StatusFile{{Name: "applier", Content: []byte(`{"phase":"idle"}`), ModTime: at(42)}}
+			res = sync(42, files)
+			assert.False(t, res.Changed, "only the status files moved")
+			assert.Equal(t, files.StatusFiles, res.Host.Status.StatusFiles)
+
 			for name, change := range map[string]func(n *protocol.NodeHealth){
 				"EL syncing":       func(n *protocol.NodeHealth) { n.EL.Syncing = true },
 				"CL not reachable": func(n *protocol.NodeHealth) { n.CL.Reachable = false },

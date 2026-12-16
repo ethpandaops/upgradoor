@@ -80,6 +80,9 @@ type Host interface {
 	// Checks runs the health checks, sorted by name; an answer up to 10s old
 	// is served again.
 	Checks(ctx context.Context) []protocol.CheckResult
+	// StatusFiles reads the configured status files, sorted by name; nil
+	// when none is configured.
+	StatusFiles() []protocol.StatusFile
 	// Resources reads the resource use of the host and of the running
 	// managed containers of containers.
 	Resources(ctx context.Context, containers []protocol.Container) Resources
@@ -125,15 +128,18 @@ func New(log logrus.FieldLogger, cfg *Config, blocked []string, login Login) (Ho
 		Prober:  prober,
 		checker: newChecker(cfg, prober.CheckURL),
 		sampler: resources.New(log),
+
+		statusFiles: newStatusFiles(cfg.StatusFiles),
 	}, nil
 }
 
-// machine joins Docker, the operating system, the probes and the checks into
-// one Host.
+// machine joins Docker, the operating system, the probes, the checks and the
+// status files into one Host.
 type machine struct {
 	docker.Runtime
 	probe.Prober
 	*checker
+	statusFiles
 
 	// system is a named field: its Status is Host's System.
 	system  system.System

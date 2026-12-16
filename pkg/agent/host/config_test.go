@@ -58,6 +58,7 @@ func TestChecksConfig(t *testing.T) {
 				"api":    {HTTP: "http://127.0.0.1:8080/healthz"},
 				"custom": {Command: []string{"/usr/local/lib/upgradoor/check-x"}, Timeout: 2 * time.Second},
 			},
+			StatusFiles: map[string]string{"applier": "/var/lib/devnet/status.json"},
 		}
 	}
 
@@ -104,6 +105,18 @@ func TestChecksConfig(t *testing.T) {
 		{"check timeout", func(c *Config) {
 			c.Checks["api"] = Check{HTTP: "http://127.0.0.1/", Timeout: 500 * time.Millisecond}
 		}, "checks: api: timeout: 500ms"},
+		{"too many status files", func(c *Config) {
+			for i := range protocol.MaxStatusFiles + 1 {
+				c.StatusFiles[fmt.Sprintf("s%d", i)] = "/var/lib/x.json"
+			}
+		}, "statusFiles: 6 entries, at most 4"},
+		{"status file name", func(c *Config) { c.StatusFiles["A"] = "/x.json" }, `statusFiles: "A" is not a name`},
+		{"relative status file", func(c *Config) {
+			c.StatusFiles["applier"] = "status.json"
+		}, `statusFiles: applier: "status.json" is not a clean absolute path`},
+		{"unclean status file", func(c *Config) {
+			c.StatusFiles["applier"] = "/var/lib/../x.json"
+		}, "statusFiles: applier:"},
 	}
 
 	for _, tt := range tests {

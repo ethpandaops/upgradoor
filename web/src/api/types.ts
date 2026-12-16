@@ -451,6 +451,18 @@ export interface CheckResult {
 }
 
 /**
+ * protocol.StatusFile: one status file of a host, a small JSON object a program on the host writes. content is
+ * absent with error. Left out without the full view of the host.
+ */
+export interface StatusFile {
+  name: string;
+  content?: Record<string, unknown>;
+  /** When the file was last written; the zero time when it cannot be read. */
+  modTime: string;
+  error?: string;
+}
+
+/**
  * protocol.PullProgress: how far one image pull got. The totals are those of
  * the layers the daemon has seen so far.
  */
@@ -1535,6 +1547,8 @@ export interface HostSummary extends HostListing {
   /** The busy checks as the host reports them; what keeps it busy as the scheduler sees it is plan.busy. */
   busy?: List<BusyState>;
   checks?: List<CheckResult>;
+  /** The status files the host's agent.yaml names, sorted by name; absent when none is. */
+  statusFiles?: List<StatusFile>;
 }
 
 /** api.Hosts */

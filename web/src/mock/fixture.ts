@@ -33,6 +33,7 @@ import type {
   Upgradable,
 } from '../api/types';
 import { buildSSHLogins, sshActor, sshAuditDetail } from './sshLogins';
+import { addStatusFiles } from './statusFiles';
 
 /** hex returns `len` deterministic hex characters for a seed. */
 
@@ -889,6 +890,8 @@ export function buildMockData(now: number = Date.now(), fleet: MockFleet = 'smal
     hosts.set(host.name, host);
     seenAgo.set(host.name, spec.stale ? 14 * 60 + 12 : hash(`seen/${spec.name}`) % 28);
   });
+
+  addStatusFiles(hosts, at);
 
   // One client kept broken on purpose: known offline, left out of the gate and the budget.
   const offline = hosts.get('teku-reth-1');

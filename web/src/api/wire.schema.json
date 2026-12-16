@@ -1,5 +1,5 @@
 {
- "version": "a6478942cd37",
+ "version": "d0d9960cd105",
  "tables": {
   "a": "AuditHead",
   "c": "ClientView",
@@ -2124,6 +2124,26 @@
     "omit": true
    }
   ],
+  "StatusFile": [
+   {
+    "n": "name",
+    "t": "s"
+   },
+   {
+    "n": "content",
+    "t": "j",
+    "omit": true
+   },
+   {
+    "n": "modTime",
+    "t": "t"
+   },
+   {
+    "n": "error",
+    "t": "r",
+    "omit": true
+   }
+  ],
   "Step": [
    {
     "n": "needId",
@@ -2298,6 +2318,12 @@
     "n": "checks",
     "t": "a",
     "of": "CheckResult",
+    "omit": true
+   },
+   {
+    "n": "statusFiles",
+    "t": "a",
+    "of": "StatusFile",
     "omit": true
    },
    {

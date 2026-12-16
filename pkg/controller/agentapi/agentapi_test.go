@@ -982,6 +982,35 @@ func TestSyncCleansBusyAndChecks(t *testing.T) {
 	assert.Equal(t, "extra-14", status.Checks[protocol.MaxChecks-1].Name)
 }
 
+// Status files drop invalid and repeated names, are sorted and bounded; a
+// content that is no JSON object becomes an error, and errors are clipped.
+func TestSyncCleansStatusFiles(t *testing.T) {
+	h := newHarness(t, nil)
+	agent := validatorAgent(t)
+	long := strings.Repeat("x", protocol.MaxCheckText+10)
+	at := time.Date(2026, 12, 16, 8, 29, 41, 0, time.UTC)
+
+	req := controllertest.SyncRequest()
+	req.StatusFiles = []protocol.StatusFile{
+		{Name: "zeta", Content: json.RawMessage(`{ "phase": "idle" }`), ModTime: at},
+		{Name: "list", Content: json.RawMessage(`[1, 2]`), ModTime: at},
+		{Name: "alpha", Error: long},
+		{Name: "alpha", Content: json.RawMessage(`{}`)},
+		{Name: "Bad Name", Content: json.RawMessage(`{}`)},
+		{Name: "both", Content: json.RawMessage(`{"a":1}`), Error: "gone"},
+		{Name: "extra", Content: json.RawMessage(`{}`)},
+	}
+
+	require.Equal(t, http.StatusOK, h.agentPost(agent, protocol.PathSync, req, controllertest.CallOpts{}).Code)
+
+	assert.Equal(t, []protocol.StatusFile{
+		{Name: "alpha", Error: long[:protocol.MaxCheckText]},
+		{Name: "both", Error: "gone"},
+		{Name: "extra", Content: json.RawMessage(`{}`)},
+		{Name: "list", Error: "not a JSON object", ModTime: at},
+	}, h.store.Host("lighthouse-geth-1").Status.StatusFiles, "zeta is the fifth by name")
+}
+
 // Disks are kept with an absolute mount point and a size, the first of each
 // mount point, sorted and bounded, with clipped mount points and used and
 // available within the size.
