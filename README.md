@@ -84,8 +84,8 @@ Other keys (unknown keys are an error): `keyFile`, `certFile`, `stateDir`,
 Status files (optional, off by default): up to 4 small JSON objects that
 programs on the host write, which the agent reads on every sync and the host's
 details in the web UI show, field by field. Nothing configured, nothing sent.
-Each file must hold one JSON object of at most 16 KiB; a missing, unreadable or
-invalid file shows its error instead. Only logins that see the host in full
+Each file must be a regular file with one name, not a symbolic link, holding
+one JSON object of at most 16 KiB; any other file shows its error instead. Only logins that see the host in full
 see them, so keep secrets out of them all the same.
 
 ```yaml

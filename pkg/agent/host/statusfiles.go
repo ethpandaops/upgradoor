@@ -39,9 +39,10 @@ func (s statusFiles) StatusFiles() []protocol.StatusFile {
 }
 
 // readStatusFile reads one status file. The file is opened without blocking
-// and read only when the opened file is a regular one, so a FIFO or a device
-// in its place, even one swapped in at any moment, cannot block or flood the
-// agent.
+// and without following a symbolic link, and read only when the opened file
+// is a regular one with one name: a FIFO or a device in its place, even one
+// swapped in at any moment, cannot block or flood the agent, and a link
+// cannot point the agent, which runs as root, at a file only root may read.
 func readStatusFile(name, path string) protocol.StatusFile {
 	out := protocol.StatusFile{Name: name}
 
@@ -61,8 +62,12 @@ func readStatusFile(name, path string) protocol.StatusFile {
 // readRegular reads up to n bytes of a regular file, and its modification
 // time. One byte more than a bound tells a file that is too large.
 func readRegular(path string, n int64) (time.Time, []byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+
+	switch {
+	case errors.Is(err, syscall.ELOOP):
+		return time.Time{}, nil, errors.New("a symbolic link")
+	case err != nil:
 		return time.Time{}, nil, err
 	}
 
@@ -75,6 +80,10 @@ func readRegular(path string, n int64) (time.Time, []byte, error) {
 
 	if !info.Mode().IsRegular() {
 		return time.Time{}, nil, errors.New("not a regular file")
+	}
+
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink != 1 {
+		return time.Time{}, nil, errors.New("more than one name (hard link)")
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(f, n))

@@ -16,6 +16,7 @@ import (
 
 // Each status file is read on its own: a good one is compacted, every other
 // one says why it cannot be shown, and none keeps the others from being read.
+// A symbolic or hard link to a good file is not read.
 func TestStatusFiles(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) string {
@@ -32,6 +33,13 @@ func TestStatusFiles(t *testing.T) {
 	fifo := filepath.Join(dir, "fifo")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o644))
 
+	link := filepath.Join(dir, "link.json")
+	require.NoError(t, os.Symlink(good, link))
+
+	secret := write("secret.json", `{"token":"x"}`)
+	hard := filepath.Join(dir, "hard.json")
+	require.NoError(t, os.Link(secret, hard))
+
 	files := newStatusFiles(map[string]string{
 		"good":    good,
 		"missing": filepath.Join(dir, "missing.json"),
@@ -39,17 +47,23 @@ func TestStatusFiles(t *testing.T) {
 		"array":   write("array.json", `["idle"]`),
 		"large":   write("large.json", `{"x":"`+strings.Repeat("a", protocol.MaxStatusFileSize)+`"}`),
 		"fifo":    fifo,
+		"link":    link,
+		"hard":    hard,
 	}).StatusFiles()
 
-	require.Len(t, files, 6)
+	require.Len(t, files, 8)
 
 	byName := make(map[string]protocol.StatusFile, len(files))
 	for _, f := range files {
 		byName[f.Name] = f
 	}
 
-	assert.Equal(t, []string{"array", "broken", "fifo", "good", "large", "missing"},
-		[]string{files[0].Name, files[1].Name, files[2].Name, files[3].Name, files[4].Name, files[5].Name})
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, f.Name)
+	}
+
+	assert.Equal(t, []string{"array", "broken", "fifo", "good", "hard", "large", "link", "missing"}, names)
 
 	assert.Equal(t, protocol.StatusFile{Name: "good", Content: []byte(`{"phase":"idle","attempt":0}`), ModTime: written},
 		byName["good"])
@@ -60,6 +74,8 @@ func TestStatusFiles(t *testing.T) {
 		"array":   "not a JSON object",
 		"large":   "larger than 16384 bytes",
 		"fifo":    "not a regular file",
+		"link":    "a symbolic link",
+		"hard":    "more than one name",
 	} {
 		assert.Nil(t, byName[name].Content, name)
 		assert.Contains(t, byName[name].Error, want, name)
