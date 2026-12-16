@@ -113,6 +113,7 @@ func Summarize(
 		sum.Actions = NonNil(status.Actions)
 		sum.Busy = status.Busy
 		sum.Checks = status.Checks
+		sum.StatusFiles = status.StatusFiles
 	}
 
 	if plan != nil {

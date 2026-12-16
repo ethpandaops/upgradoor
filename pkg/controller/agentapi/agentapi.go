@@ -577,6 +577,7 @@ func (s *Handler) sync(r *http.Request, call *agentRequest) (any, error) {
 	req.Hold.Holds = cleanHolds(req.Hold.Holds)
 	req.Busy = cleanBusy(req.Busy)
 	req.Checks = cleanChecks(req.Checks)
+	req.StatusFiles = cleanStatusFiles(req.StatusFiles)
 	req.Resources.Disks = cleanDisks(req.Resources.Disks)
 
 	now := s.now().UTC()
@@ -969,6 +970,38 @@ func cleanChecks(in []protocol.CheckResult) []protocol.CheckResult {
 	slices.SortFunc(out, func(a, b protocol.CheckResult) int { return strings.Compare(a.Name, b.Name) })
 
 	return out[:min(len(out), protocol.MaxChecks)]
+}
+
+// cleanStatusFiles keeps the status files a host reports with a valid name,
+// the first of each name, sorted and at most protocol.MaxStatusFiles. A
+// content that is not a JSON object within protocol.MaxStatusFileSize is
+// replaced by an error; errors are clipped.
+func cleanStatusFiles(in []protocol.StatusFile) []protocol.StatusFile {
+	out := make([]protocol.StatusFile, 0, min(len(in), protocol.MaxStatusFiles))
+	seen := make(map[string]struct{}, len(in))
+
+	for _, f := range in {
+		if _, dup := seen[f.Name]; dup || !protocol.ValidActionName(f.Name) {
+			continue
+		}
+
+		seen[f.Name] = struct{}{}
+		f.Error = clipText(f.Error, protocol.MaxCheckText)
+
+		if f.Error != "" {
+			f.Content = nil
+		} else if content, err := protocol.StatusContent(f.Content); err != nil {
+			f.Content, f.Error = nil, clipText(err.Error(), protocol.MaxCheckText)
+		} else {
+			f.Content = content
+		}
+
+		out = append(out, f)
+	}
+
+	slices.SortFunc(out, func(a, b protocol.StatusFile) int { return strings.Compare(a.Name, b.Name) })
+
+	return out[:min(len(out), protocol.MaxStatusFiles)]
 }
 
 // identityAudit builds the audit entries for a new host and for a changed

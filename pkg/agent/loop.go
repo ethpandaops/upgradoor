@@ -280,6 +280,7 @@ func (a *agent) report(ctx context.Context, view *plan.View) *protocol.SyncReque
 		Node:            a.host.Probe(ctx),
 		Busy:            a.host.Busy(ctx),
 		Checks:          a.host.Checks(ctx),
+		StatusFiles:     a.host.StatusFiles(),
 		Needs:           plan.Needs(&a.cfg.Policy, view, manual),
 		DirectiveAcks:   a.state.Acks(a.directives.repeated),
 		Tags:            a.tags,

@@ -166,13 +166,15 @@ func encodeSync(in *HostSync) (roles string, status sql.NullString, hash string,
 
 	// The hash leaves out the fields that change on every sync, the
 	// resource readings, and the progress of a pull, which the scheduler's
-	// next tick takes over.
+	// next tick takes over. It leaves out the status files, which the
+	// scheduler never reads and whose times move on their own.
 	steady := *in.Request
 	steady.SentAt, steady.UptimeSeconds = time.Time{}, 0
 	steady.Resources, steady.Containers = protocol.Resources{}, steadyContainers(in.Request.Containers)
 	steady.Node = steadyNode(in.Request.Node)
 	steady.Operation = steadyOperation(in.Request.Operation)
 	steady.Busy, steady.Checks = steadyBusy(in.Request.Busy), steadyChecks(in.Request.Checks)
+	steady.StatusFiles = nil
 
 	raw, err = json.Marshal(&steady)
 	if err != nil {

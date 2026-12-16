@@ -81,6 +81,18 @@ Other keys (unknown keys are an error): `keyFile`, `certFile`, `stateDir`,
 `entryUser`, `managedFile`, `socket`, `auditLog`, `docker`, `verify`, and
 `kindPolicies` + `fallback` (rolls while the controller is unreachable).
 
+Status files (optional, off by default): up to 4 small JSON objects that
+programs on the host write, which the agent reads on every sync and the host's
+details in the web UI show, field by field. Nothing configured, nothing sent.
+Each file must hold one JSON object of at most 16 KiB; a missing, unreadable or
+invalid file shows its error instead. Only logins that see the host in full
+see them, so keep secrets out of them all the same.
+
+```yaml
+statusFiles:
+  deployer: /var/lib/deployer/status.json   # name: absolute path
+```
+
 - `/etc/upgradoor/managed.yaml`: what Ansible deployed each container as
   (image, command), written by `upgradoor deploy`.
 - Overrides file (only with `overridesFile`): a per-container image and/or

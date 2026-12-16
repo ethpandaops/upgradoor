@@ -53,6 +53,8 @@ const (
 	SecretCheckError    = "zz api 10.77.0.11:5000 answered 503"
 	SecretHookOutput    = "zz stopped zzrunner.service"
 	SecretDiskMount     = "/srv/zzchain"
+	SecretStatusContent = "zz-revision-20261216T082246Z"
+	SecretStatusError   = "zz open /var/lib/zzapplier/status.json: permission denied"
 	// Teams are team names; these two carry no "zz", so the catch-all below
 	// is not what finds them.
 	SecretOwnerEL = "qq-stealth-el-team"
@@ -69,7 +71,7 @@ var LeakSecrets = []string{
 	SecretReadiness, SecretPeerLayer, SecretPauseReason,
 	SecretAuditActor, SecretFlag, SecretActionName, SecretActionOutput, SecretOwnerEL, SecretOwnerCL,
 	SecretRangesError, SecretSettingsKey, SecretBusyReason, SecretBusyError, SecretCheckError, SecretHookOutput,
-	SecretDiskMount, "zz", "10.77.", "cluster.local",
+	SecretDiskMount, SecretStatusContent, SecretStatusError, "zz", "10.77.", "cluster.local",
 }
 
 // AdminSecrets are the values of the leak fixture that only the admin pages
@@ -83,17 +85,18 @@ var AdminSecrets = []string{
 // HostDetailSecrets are the values of the leak fixture that a login reads
 // only with the full view of the host (views.Access): the system of the
 // host, its unmanaged containers, the internals of managed containers, its
-// identity, its resource use, its host actions and hooks, and the error
-// texts of its busy and health checks. Of them, the command line of the
-// container geth belongs to the team SecretOwnerEL; the busy and health
-// checks are HostSnapshotter's. A busy check's reason is no secret of the
-// host: the plan quotes it, like a hold reason.
+// identity, its resource use, its host actions and hooks, the error texts
+// of its busy and health checks, and its status files. Of them, the command
+// line of the container geth belongs to the team SecretOwnerEL; the busy and
+// health checks and the status files are HostSnapshotter's. A busy check's
+// reason is no secret of the host: the plan quotes it, like a hold reason.
 var HostDetailSecrets = []string{
 	SecretKernelRunning, SecretKernelNewest, SecretOSPretty, SecretOSID, SecretOSVersion,
 	SecretArch, SecretAddr, SecretAddr6, SecretCertHash, SecretPkgName, SecretPkgVersion,
 	SecretPkgCandidate, SecretBlockedPkg, SecretBlockedTo, SecretAgentVersion, SecretBootID,
 	SecretOtherImage, SecretContainerID, SecretImageID, SecretProbeError, SecretFlag,
 	SecretActionName, SecretActionOutput, SecretBusyError, SecretCheckError, SecretHookOutput,
+	SecretStatusContent, SecretStatusError,
 }
 
 // The second host group of the leak fixture: not bound to the network, with
@@ -245,6 +248,10 @@ func LeakFixture(t *testing.T, st *Store, sched *Scheduler, beacon *Beacon) {
 	}
 	snapshotter.Checks = []protocol.CheckResult{
 		{Name: "api", Error: SecretCheckError}, {Name: "disk", Healthy: true},
+	}
+	snapshotter.StatusFiles = []protocol.StatusFile{
+		{Name: "applier", Content: []byte(`{"phase":"idle","applied":"` + SecretStatusContent + `"}`), ModTime: Epoch},
+		{Name: "backup", Error: SecretStatusError},
 	}
 	st.Hosts[HostSnapshotter] = &fleet.Host{
 		Name: HostSnapshotter, Group: HostGroupSnapshotter, CertHash: SecretCertHash, Roles: []string{"snapshotter"},

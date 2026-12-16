@@ -113,6 +113,9 @@ type SyncRequest struct {
 	// Checks are the host's health checks, sorted by name, at most
 	// MaxChecks.
 	Checks []CheckResult `json:"checks,omitempty"`
+	// StatusFiles are the host's configured status files, sorted by name,
+	// at most MaxStatusFiles; absent when none is configured.
+	StatusFiles []StatusFile `json:"statusFiles,omitempty"`
 }
 
 // Hold is the agent's hold state. The agent owns its holds: the controller

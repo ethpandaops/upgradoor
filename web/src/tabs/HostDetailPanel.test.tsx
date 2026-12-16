@@ -71,6 +71,55 @@ describe('HostDrawer host groups and modules', () => {
     expect(within(drawer).getByRole('region', { name: 'Node' })).toHaveTextContent('no probe');
   });
 
+  it('shows the status files: fields in order, instants as relative times, nested values as JSON', async () => {
+    const { drawer } = await openDrawer('lighthouse-geth-1');
+
+    const group = within(drawer).getByRole('region', { name: 'Status files' });
+    const applier = within(group).getByRole('region', { name: 'Status file applier' });
+    expect(applier).toHaveTextContent(/^applierwritten 41m (\d+s )?ago/);
+    const labels = within(applier)
+      .getAllByRole('term')
+      .map(t => t.textContent);
+    expect(labels).toEqual([
+      'network',
+      'node',
+      'phase',
+      'desired',
+      'applied',
+      'attempt',
+      'started_at',
+      'last_success',
+      'updated_at',
+    ]);
+    expect(applier).toHaveTextContent('applied20261216T082246Z-64b96fc');
+    expect(applier).toHaveTextContent(/last_success41m (\d+s )?ago/);
+
+    const snapshot = within(group).getByRole('region', { name: 'Status file snapshot' });
+    expect(snapshot).toHaveTextContent('enabledtrue');
+    expect(snapshot).toHaveTextContent('targets["s3","local"]');
+    expect(snapshot).toHaveTextContent('notenull');
+  });
+
+  it('shows a failed status file with a time ahead', async () => {
+    const { drawer } = await openDrawer('lighthouse-geth-2');
+    const applier = within(drawer).getByRole('region', { name: 'Status file applier' });
+    expect(applier).toHaveTextContent('phasefailed');
+    expect(applier).toHaveTextContent('erroransible-playbook: exit status 2');
+    expect(applier).toHaveTextContent(/next_retryin (5m \d+s|6m)/);
+  });
+
+  it('shows an unreadable status file with its error and no fields', async () => {
+    const { drawer } = await openDrawer('lighthouse-geth-3');
+    const missing = within(drawer).getByRole('region', { name: 'Status file applier' });
+    expect(missing).toHaveTextContent('applierunreadablestat /var/lib/devnet/status.json: no such file or directory');
+    expect(within(missing).queryByRole('term')).not.toBeInTheDocument();
+  });
+
+  it('has no status files group for a host without them', async () => {
+    const { drawer } = await openDrawer('tooling-1');
+    expect(within(drawer).queryByRole('region', { name: 'Status files' })).not.toBeInTheDocument();
+  });
+
   it('names no teams without the teams module', async () => {
     const { drawer } = await openDrawer('lighthouse-geth-2', { mode: 'open' }, { network: true, teams: false });
 

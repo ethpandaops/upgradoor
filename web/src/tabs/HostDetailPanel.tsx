@@ -9,6 +9,7 @@ import {
   type ELHealth,
   type HostDetail,
   type Lease,
+  type StatusFile,
 } from '../api/types';
 import type { ActionIntent } from '../components/ActionDialog';
 import { RunExit, RunOutput } from '../components/ActionRun';
@@ -32,7 +33,7 @@ import { ContainerUsage, HostResources } from '../components/Usage';
 import { useApp } from '../appContext';
 import { useQuery } from '../hooks/useQuery';
 import { auditHash } from '../lib/auditCatalog';
-import { displayImage, heldBy, isHeld, percentOf, shortRevision } from '../lib/format';
+import { displayImage, heldBy, isHeld, isZeroTime, percentOf, shortRevision } from '../lib/format';
 import { hostActionIntent, runnableActions, verbBlocked } from '../lib/hostActions';
 import { holdIntent, offlineIntent } from '../lib/intents';
 import { hostOwners, hostState, rollableContainers, type HostRow } from './hostRows';
@@ -274,6 +275,54 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** ISO_TIME is an RFC 3339 instant, the form of the times a status file holds. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * StatusFileFacts shows one status file: when it was written, then its top-level fields in the file's order. An
+ * instant reads as a relative time, an object or a list as compact JSON. A file that cannot be shown says why.
+ */
+function StatusFileFacts({ file: f }: { file: StatusFile }) {
+  return (
+    <section aria-label={`Status file ${f.name}`} className="flex flex-col gap-0.5 text-xs/5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-mono font-medium">{f.name}</span>
+        {f.error ? (
+          <Badge tone="danger">unreadable</Badge>
+        ) : (
+          !isZeroTime(f.modTime) && (
+            <span className="text-muted">
+              written <RelTime value={f.modTime} />
+            </span>
+          )
+        )}
+      </div>
+      {f.error ? (
+        <span className="break-words text-danger">{f.error}</span>
+      ) : (
+        <Facts>
+          {Object.entries(f.content ?? {}).map(([key, value]) => (
+            <Fact key={key} label={key}>
+              <StatusValue value={value} />
+            </Fact>
+          ))}
+        </Facts>
+      )}
+    </section>
+  );
+}
+
+function StatusValue({ value }: { value: unknown }) {
+  if (value === null) return <span className="text-faint">null</span>;
+  if (typeof value === 'string') {
+    if (ISO_TIME.test(value) && !Number.isNaN(Date.parse(value))) return <RelTime value={value} />;
+    return <span className="font-mono">{value}</span>;
+  }
+  // Numbers and booleans read as JSON writes them; objects and lists as compact JSON.
+  const json = JSON.stringify(value);
+  return <span className={cx('font-mono', typeof value === 'object' && 'break-all text-muted')}>{json}</span>;
+}
+
 function OverviewPane({ host: h, onAction }: { host: HostDetail; onAction: (intent: ActionIntent) => void }) {
   const { config } = useApp();
   const needs = list(h.needs);
@@ -281,6 +330,7 @@ function OverviewPane({ host: h, onAction }: { host: HostDetail; onAction: (inte
   const verbs = list(h.verbs);
   const busy = list(h.busy);
   const checks = list(h.checks);
+  const statusFiles = list(h.statusFiles);
   const group = list(useLive('hostGroups').data?.groups).find(g => g.name === (h.group ?? ''));
   // A host of a group the network gates keeps its node facts, probes or not; others only show what they have.
   const node =
@@ -440,6 +490,16 @@ function OverviewPane({ host: h, onAction }: { host: HostDetail; onAction: (inte
               </Fact>
             )}
           </Facts>
+        </Group>
+      )}
+
+      {statusFiles.length > 0 && (
+        <Group title="Status files">
+          <div className="flex flex-col gap-2.5">
+            {statusFiles.map(f => (
+              <StatusFileFacts key={f.name} file={f} />
+            ))}
+          </div>
         </Group>
       )}
 

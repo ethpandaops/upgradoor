@@ -44,6 +44,7 @@ func TestLoadConfigReadsEveryKey(t *testing.T) {
 	assert.Equal(t, []string{"/usr/bin/sudo", "-n", "/usr/local/lib/upgradoor/upgrade-packages"},
 		cfg.Host.Commands.UpgradePackages)
 	assert.Equal(t, []string{"/usr/bin/sudo", "-n", "/usr/bin/systemctl", "reboot"}, cfg.Host.Commands.Reboot)
+	assert.Equal(t, map[string]string{"deployer": "/var/lib/deployer/status.json"}, cfg.Host.StatusFiles)
 
 	cfg.Host = host.Config{}
 

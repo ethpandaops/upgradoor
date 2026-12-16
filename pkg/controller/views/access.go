@@ -135,6 +135,8 @@ func (a *Access) Summary(sum *HostSummary) HostSummary {
 	out.Containers = a.containers(sum.Containers)
 	out.Needs = a.needs(sum.Needs)
 	out.Busy, out.Checks = busyWithoutTexts(sum.Busy), checksWithoutErrors(sum.Checks)
+	// The host writes the status files, names to contents.
+	out.StatusFiles = nil
 
 	return out
 }
