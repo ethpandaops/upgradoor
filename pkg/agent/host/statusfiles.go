@@ -7,6 +7,8 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"syscall"
+	"time"
 
 	"github.com/ethpandaops/upgradoor/pkg/agent/plan"
 	"github.com/ethpandaops/upgradoor/pkg/protocol"
@@ -36,25 +38,16 @@ func (s statusFiles) StatusFiles() []protocol.StatusFile {
 	return out
 }
 
-// readStatusFile reads one status file. Only a regular file is opened, so a
-// FIFO or a device in its place cannot block or flood the agent.
+// readStatusFile reads one status file. The file is opened without blocking
+// and read only when the opened file is a regular one, so a FIFO or a device
+// in its place, even one swapped in at any moment, cannot block or flood the
+// agent.
 func readStatusFile(name, path string) protocol.StatusFile {
 	out := protocol.StatusFile{Name: name}
 
-	info, err := os.Stat(path)
-	if err == nil && !info.Mode().IsRegular() {
-		err = errors.New("not a regular file")
-	}
-
-	var raw []byte
-
+	modTime, raw, err := readRegular(path, protocol.MaxStatusFileSize+1)
 	if err == nil {
-		out.ModTime = info.ModTime().UTC()
-		// One byte more than the bound tells a file that is too large.
-		raw, err = readAtMost(path, protocol.MaxStatusFileSize+1)
-	}
-
-	if err == nil {
+		out.ModTime = modTime
 		out.Content, err = protocol.StatusContent(raw)
 	}
 
@@ -65,19 +58,29 @@ func readStatusFile(name, path string) protocol.StatusFile {
 	return out
 }
 
-// readAtMost reads up to n bytes of a file.
-func readAtMost(path string, n int64) ([]byte, error) {
-	f, err := os.Open(path)
+// readRegular reads up to n bytes of a regular file, and its modification
+// time. One byte more than a bound tells a file that is too large.
+func readRegular(path string, n int64) (time.Time, []byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return time.Time{}, nil, err
 	}
 
 	defer func() { _ = f.Close() }()
 
-	raw, err := io.ReadAll(io.LimitReader(f, n))
+	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return time.Time{}, nil, err
 	}
 
-	return raw, nil
+	if !info.Mode().IsRegular() {
+		return time.Time{}, nil, errors.New("not a regular file")
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, n))
+	if err != nil {
+		return time.Time{}, nil, fmt.Errorf("read %s: %w", path, err)
+	}
+
+	return info.ModTime().UTC(), raw, nil
 }
