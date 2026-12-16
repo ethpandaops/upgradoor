@@ -186,6 +186,7 @@ type Server struct {
 	// "METHOD pattern". The route tests walk it, so a new route cannot miss
 	// them.
 	userRoutes []string
+	patterns   []string
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -380,6 +381,8 @@ func (s *Server) routes(ui http.Handler) http.Handler {
 
 	handle := func(method, pattern string, handler http.Handler) {
 		mux.Handle(method+" "+pattern, handler)
+
+		s.patterns = append(s.patterns, method+" "+pattern)
 	}
 
 	// A user handler can only be registered through here, behind the user
